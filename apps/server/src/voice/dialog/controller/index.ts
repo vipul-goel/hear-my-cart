@@ -9,6 +9,7 @@ import { createHelpDialog } from '../help/index.js';
 import { createOutcomesDialog } from '../outcomes/index.js';
 import { createPairingDialog } from '../pairing/index.js';
 import { createPauseDialog } from '../pause/index.js';
+import { createReadingDialog } from '../reading/index.js';
 import { createResolver } from '../resolve/index.js';
 import { createSoloDialog } from '../solo/index.js';
 import {
@@ -109,25 +110,30 @@ function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
  * conversation and the pause dialog. The pairing dialog takes the staffed path until the link, and
  * the outcomes dialog gives the words for every other announcement (`conversation.ts`, "Modes"
  * and "Messages"). The solo dialog is told of nothing unless the call enters a solo demo. The
- * call's record of spoken facts is the one part that hears the query facade's notices through the
- * conversation, and it is told of each line the call says; from these it says that the register's
- * source turned stale, and corrects a value that was stale as it was said (`conversation.ts`,
- * "Notices" and "The record of spoken facts").
+ * reading of the bill (`reading/`) begins as the call gets its basket. The alerts dialog asks it how
+ * much is read, since it says nothing of its own while every item is. The call's record of spoken
+ * facts is the one part that hears the query facade's notices through the conversation as a listener,
+ * and it is told of each line the call says; from these it says that the register's source turned
+ * stale, and corrects a value that was stale as it was said (`conversation.ts`, "Notices" and "The
+ * record of spoken facts").
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {
   const keyPlaces = createKeyPlaces();
+  // Nothing is said after its first total: that would be given here (`ReadingOptions.afterFirstTotal`).
+  const reading = createReadingDialog(deps);
   return Object.freeze({
     welcome: createWelcomeMenu(deps),
     resolver: resolverFor(deps),
     draft: createDraftDialog(deps),
     guided: createGuidedMenu(deps),
-    alerts: createAlertsDialog(deps),
+    alerts: createAlertsDialog(deps, reading),
     help: createHelpDialog(deps),
     pause: createPauseDialog(deps, keyPlaces.pause),
     keyPlaces,
     pairing: createPairingDialog(deps),
     outcomes: createOutcomesDialog(deps),
     solo: createSoloDialog(deps),
+    reading,
     noticeListeners: listenersFor(deps),
   });
 }

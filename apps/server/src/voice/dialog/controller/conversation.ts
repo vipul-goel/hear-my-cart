@@ -1,4 +1,4 @@
-import type { Request, RequestStatus } from '@hear-my-cart/contracts';
+import type { LineId, Request, RequestStatus } from '@hear-my-cart/contracts';
 
 import type {
   BasketNotice,
@@ -21,6 +21,7 @@ import {
   type ConfirmationSubject,
   type ConsumedKeyResult,
   type FlowSession,
+  type LinesCut,
   type PendingAnswerResult,
   type ReadAgainReason,
   type SessionPrompts,
@@ -32,6 +33,11 @@ import {
 } from '../../session/types.js';
 import { reviewTotalWords, withTotalNow } from '../../templates/outcomes/index.js';
 import { STATUS_FALLBACK, queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
+import {
+  BILL_LOST_WHILE_ASKED,
+  READ_EVERY_ITEM,
+  readyWords,
+} from '../../templates/reading/index.js';
 import {
   READBACK_STOPPED,
   readbackStoppedTryAgain,
@@ -57,6 +63,7 @@ import type {
 } from '../outcomes/types.js';
 import { createPairingDialog } from '../pairing/index.js';
 import type { PairingDialog, PairingKeyAction, PairingStep } from '../pairing/types.js';
+import type { ReadingDialog, ReadingPlace } from '../reading/index.js';
 import { statedByRefusal } from '../resolve/index.js';
 import { createSoloDialog, type SoloDialog } from '../solo/index.js';
 import { recoveryText, refusalText, resolutionText, type FailureForm } from '../resolve/spoken.js';
@@ -89,6 +96,7 @@ import {
   type WelcomeStep,
 } from '../types.js';
 import { estimatedSpeakingMs, type WelcomeMenu } from '../welcome/index.js';
+import { createHeardBy } from './heard-by.js';
 import { cameOfSending, createJustAnswered, type AfterAnswer } from './just-answered.js';
 import {
   createKeyPlaces,
@@ -99,11 +107,13 @@ import {
   type StatusSaid,
   type StatusSaying,
 } from './key-places.js';
+import { createLostQuestion } from './lost-question.js';
 import type { NoticeListener } from './notice-listeners.js';
 import {
   ALL_RIGHT,
   WITHOUT_THE_CONDITION,
   besideWords,
+  billVersion,
   nextPart,
   openAnswers,
   type ListPlace,
@@ -121,6 +131,7 @@ import {
   ALREADY_SENT,
   ALREADY_SENT_MAY_WITHDRAW,
   CASHIER_FINISHES,
+  SAY_AGAIN,
   SOLO_NOT_STARTED,
   didNotCatch,
   keypadMenuSpeech,
@@ -144,10 +155,10 @@ import {
  * withdrawn before it was sent does not count (see "Lines that name keys"). A silent key does
  * nothing: 8 and 9 on a staffed call, and the digits the gate takes without acting on them.
  * In the linked call:
- * - 0 help and 7 repeat: the help dialog, but for a 7 that gets the request's status instead (see
- *   "The repeat after a request's outcome"); 3, 4 and 5: the total, the latest
- *   changes and the discounts, from the query templates; star: the pause dialog; the hash key: the
- *   guided menu.
+ * - 0 help and 7 repeat: the help dialog, but for a 7 that gets the last line of the reading again
+ *   (see "The reading of the bill") or the request's status instead (see "The repeat after a
+ *   request's outcome"); 3, 4 and 5: the total, the latest changes and the discounts, from the query
+ *   templates; star: the pause dialog; the hash key: the guided menu.
  * - The hash key reaches the call while a confirmation is pending only once the readback's replays
  *   have stopped (the gate keeps it until then). The confirmation is then ended as cancelled through
  *   the gate first, and the guided menu opens only when that end has been reported, after the draft
@@ -277,13 +288,17 @@ import {
  * to go on, when nothing waits for an answer as the line is sent and a yes said next would be taken up
  * (`mayAskToGoOn`). Otherwise, and for every list of a sentence but the last, it says that there is
  * more on the list, and asks nothing. The question is always the last sentence of its line, and the
- * line is marked as a question of the call's own, as a question back is (see "Spoken answers").
+ * line is marked as a question of the call's own, as a question back is (see "Spoken answers"). Two
+ * other lines ask such a question under the same conditions: the reading of a long bill, after its
+ * first items (`goOnFrom`), and the review total, which on a call that reads its bill ends by asking
+ * whether to read every item (`sayOutcome`).
  * - Where the list goes on is kept as the line is sent: the question, the place in the list, and which
  *   lines the bill had, in which versions. It is gone with the next thing the caller says or presses,
  *   with a confirmation that comes to wait, and with the end of the link or of the call. A repeat of
  *   the line words it anew, and what is kept is then that line's.
  * - The caller's next words are read from a closed list (`goOnReply`), and only with nothing waiting: a
- *   clear yes gets the next part, and a clear no gets "All right.". Anything else, and everything when
+ *   clear yes gets the next part, and a clear no gets "All right.". After a no to the whole bill, the
+ *   reading leaves out what it had still to read of it. Anything else, and everything when
  *   the caller's voice surely cut off the line before any of it was heard, goes the way of any other
  *   words. The gate is never offered these words, and nothing is drafted, sent or withdrawn for them.
  * - When the lines of the bill have changed since, a place in the old list says nothing about the new
@@ -558,8 +573,9 @@ import {
  *   - the welcome, which carries the call's disclosure: its last two sentences, the choices, while
  *     the welcome menu has not been stopped and has not said goodbye, and the call is not on the
  *     staffed path (`WelcomeMenu`, `enterPairing`);
- *   - "Connected.": its last sentence, which says what to ask, while the call is in the linked call
- *     and speech is not paused (`enterLinked`). The solo start line has no such sentence;
+ *   - "Connected.", on a call that does not read its bill: its last sentence, which says what to ask,
+ *     while the call is in the linked call and speech is not paused (`enterLinked`). On a call that
+ *     does, the line is that one word. The solo start line has no such sentence;
  *   - the store and lane readback: its question, while the call is at the readback. The pairing
  *     dialog words it, by where it stands as the line is sent (`pairing/`). When 1 is accepted
  *     before it is sent, the caller still hears the store and the lane, first. It is withdrawn only
@@ -616,8 +632,9 @@ import {
  *     included: the context they were queued in, so that none of them is said in the keypad menu,
  *     or before the question of a request or an offer that has come to wait since. The last
  *     answer said again holds for it whatever it repeats,
- *     and so do an earlier answer said in place of a line of the keypad menu (below) and the
- *     status said for a repeat after a request's outcome (`statusAgain`).
+ *     and so do an earlier answer said in place of a line of the keypad menu (below), the
+ *     status said for a repeat after a request's outcome (`statusAgain`) and a line of the reading
+ *     of the bill said again (`readAgain`).
  *     The prompt holds for its context, not for a place in the keypad menu: after 5 then 2 in the
  *     item list it is still true, and said;
  *   - the keypad menu's lines (an item, the action menu, the quantity prompt, the range prompt) and
@@ -740,7 +757,8 @@ import {
  * handling of the notice (`places.during`), as a message is, to every notice listener the
  * conversation was built with, in their order, with the view of the session the flow was started
  * with, the one every dialog is handed: from the start of the call until it is over, in whatever
- * context the call is, and never before or after. A listener that throws is logged with fixed
+ * context the call is, and never before or after. The reading of the bill hears each notice before
+ * them, and says nothing inside it. A listener that throws is logged with fixed
  * words, nothing of the notice (`noticeListenerFailed`); that is no failed step, and the listeners
  * after it still get the notice. The lines a listener queues are its own: never placed, never
  * withdrawn here, also when a read of the view inside a step of a dialog delivers the notice, as
@@ -765,8 +783,11 @@ import {
  *   `besideLine`), the request's status (`sayStatus`, `statedByStatus`), the resolver's refusals
  *   (`sayResolution`, `statedByRefusal`), the earlier answer said again in place of a line of the
  *   keypad menu, as it was first queued (`repeatLast`), and the lines of the outcomes, alerts,
- *   guided and draft dialogs that are queued with it (`Utterance.states`). The words are never read
- *   for it.
+ *   guided and draft dialogs and of the reading that are queued with it (`Utterance.states`). The
+ *   words are never read for it.
+ * - The end of such a line: what `said` gave back is called when the line is reported as finished,
+ *   while the call reads every item (`tellHeard`). The shopper has heard the value then, and the
+ *   reading tells the new one once it changes, so nothing is left to correct.
  * - The end (`stop`): once, as the call ends, after the subscription to the notices.
  * A listener that throws at either is logged as for a notice, with the method's name, and the line
  * is said as it was rendered; so is a line that fails to say what it states, which is then told as
@@ -789,7 +810,8 @@ import {
  * Once the queue has sent the end of the call, it drops every later line itself, with no log line:
  * a safety line or an outcome handed on then, and a copy it would send again after a platform
  * error, are not said and leave no trace. Inputs and messages are still routed until the call is
- * over; only what they would say after those words is dropped.
+ * over; only what they would say after those words is dropped. The reading of the bill stops as the
+ * end is asked.
  *
  * Modes. The demo chosen at the welcome, by speech or with 1, starts a solo demo through the session
  * facade; once it has started the call is in the linked context of a solo demo, whose bill is open
@@ -813,6 +835,28 @@ import {
  * (`enterPairing`): it withdraws its lines that offer the choice still waiting, and neither says the
  * choices again nor says goodbye while the call is on the path.
  *
+ * The reading of the bill (`reading/`). From the first line of the linked call on, the bill is read
+ * out without being asked for: what is on it, then each change as it comes, and the total once
+ * nothing more is written to it for a while (docs/FEATURES.md, F03). What is said and when is decided
+ * there. The conversation starts it (`startReading`), answers what it asks (`ReadingCall`), and tells
+ * it of everything that it goes by:
+ * - each notice of the bill (see "Notices");
+ * - each line that the call says, with what it states (`tellSaid`), and each utterance sent, the
+ *   gate's and the session's own included, with the report that it has finished or was cut off
+ *   (`lineSent`, `linesCut`). So a fact that an answer or an outcome gave is not read out as well,
+ *   and what a line that was cut off held is said again;
+ * - the caller's voice (`callerActive`) and each input, words or a key (`inputCame`), for which the
+ *   reading stops and after which it waits for quiet;
+ * - that something it may have waited for is over (`changed`): the caller's words were acted on, or
+ *   the call left the keypad menu. It finds out the rest by looking.
+ * Its lines go through the view as those of every dialog do. They come last in the speech queue, which
+ * hands none of them on while a confirmation is pending or the gate cannot be read, so nothing is
+ * read out between a question and its yes. The conversation neither places nor withdraws them, but for
+ * a line said again: when the last line said is one of the reading, 7 and a repeat asked for in speech
+ * with nothing pending say that line, worded afresh, in place of the last answer (`readAgain`). The
+ * pause of speech does not stop the reading, and the resolver has no part in it. It stops once, as
+ * the basket goes, as the end of the call is asked or as the call ends.
+ *
  * The solo dialog (`solo/`). Once the call is in a solo demo, and only then, this dialog is told
  * that it started, of each announcement that the outcomes dialog words, but the lane's end, once
  * that dialog's lines are queued, and of each input of the caller. A spoken answer to a pending
@@ -834,8 +878,10 @@ import {
  * (`SoloDialog.input`); that the call took up an input, wherever a failure is no longer counted
  * (`noFailure`, `takenUp`); that a caller was finished before the last scan (`finishWanted`); and that
  * a change was asked for or a confirmation waits, after which that caller is not finished any more
- * (`notFinished`). It is also told each time the review total was just said with its repeat
- * offer on a checkout marked ready, its total stated (`reviewTotalSaid`), and counts from there the
+ * (`notFinished`). Whether the reading of the bill has nothing left to say (`SoloCall.readingOver`) it
+ * asks before the next scan and before the call ends. It is also told each time the review total was
+ * just said with its last sentence, the offer to read every item or to say the total again, on a
+ * checkout marked ready, its total stated (`reviewTotalSaid`), and counts from there the
  * quiet that ends the call. That is decided from the words rendered and the view they were worked
  * out from, whatever asked for them, and told in the same step, once the time they take to say
  * counts (`spokenBy`). Telling it changes nothing of the line, and a dialog that throws there is a
@@ -854,7 +900,10 @@ import {
  * over. That is safe: the lost line was never heard, and a whole quiet still follows the report. A
  * report of a line older than one already finished changes nothing, and a line that was cut off
  * counts whole until a later one has finished. After each other report the solo dialog is told that
- * the time may have changed (`lineFinished`), and the conversation does nothing else with it.
+ * the time may have changed (`lineFinished`). The reading of the bill hears of it first, and the
+ * listeners that the line was told to, so that the solo dialog finds what is left to read as it
+ * stands then. On a call that reads its bill, the scans of a demo go by a time of their own, for
+ * which a line that was cut off is over at the cut (`heard-by.ts`).
  * On a phone call only the event tracker can report a line as finished, from the platform's events
  * about speech; with the fail-closed tracker, the default, the estimate stands. A call typed at a
  * terminal has reports.
@@ -865,13 +914,25 @@ import {
  * notes nothing of it, so 7 and a spoken repeat never say it, no notice listener is told of it, and
  * it is not placed. For `spokenBy` it counts as any utterance that is none of these lines. The wait
  * also ends when the resolver gives the turn up while the turn stays current, as it does when what
- * the view can give changes or when it is told to forget: no answer would follow the line then.
+ * the view can give changes (see "A question that was lost with the bill") or when it is told to
+ * forget: no answer would follow the line then.
+ *
+ * A question that was lost with the bill (`lost-question.ts`). When what the view can give changes, as
+ * the register's feed is lost or comes back, the resolver gives up the question it is working out.
+ * The caller then hears one line for it, at once and once (`questionLost`): that the bill cannot be
+ * checked right now, or, when it can be by the time the line is sent, to say it again. It is not said
+ * when the safety line about the loss was said after the question, when the basket has ended, or while
+ * a confirmation is pending, whose question the gate has read again. It is an answer, so that 7 says
+ * it again, and it counts as no failure, since the caller did nothing wrong. When the change came of a
+ * read by the resolver itself, the answer comes, and nothing is said here.
  *
  * A sound with no words (`wordless-sound.ts`). The caller's voice ends a question that the resolver is
  * still working out, since what comes next may replace it. When no words come within a few seconds,
  * and no key, the caller hears one fixed line that asks for it again, once (`noWordsCame`): the
  * question is gone, and without a word both would wait. Nothing is said for it while speech is paused,
- * or while a confirmation is pending: the session then has that question read again.
+ * or while a confirmation is pending: the session then has that question read again. Until the words
+ * come or that line is said, the reading of the bill waits as it does for words that are being worked
+ * out.
  *
  * The line nobody heard. An answer, a refusal or the recovery prompt can be cut off by the caller's
  * voice before any of it was heard: the caller spoke again into the silence. The session says when
@@ -891,12 +952,13 @@ import {
  * call has said an outcome or a safety line (the session then no longer reports it as unheard), a
  * correction of a value, or any line that states a question that the line stated (`noteStated`).
  * The answer to a request to follow a line is not said after any alert, which may have told the end
- * of that watch. That is looked at as the line is about to be sent, since an outcome can wait ahead
- * of it. "One moment." changes nothing, nor does an alert about something else for any other line.
- * Before a lost status of a request the outcomes that the queue kept are said, and the status is then
- * left out like any line before an outcome. What lines state, and which alerts were said, is known
- * only with a listener that takes lines, as the conversation is built (see "The record of spoken
- * facts").
+ * of that watch. While the call reads every change, no alert tells that, and the answer is not said
+ * once the line is no longer followed. All of it is looked at as the line is about to be sent, since
+ * an outcome can wait ahead of it. "One moment." changes nothing, nor does an alert about something
+ * else for any other line. Before a lost status of a request the outcomes that the queue kept are
+ * said, and the status is then left out like any line before an outcome. What lines state, and which
+ * alerts were said, is known only with the reading of the bill or a listener that takes lines, as the
+ * conversation is built (see "The record of spoken facts").
  *
  * No method throws, and no listener or method calls the intent provider except through the
  * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
@@ -930,6 +992,12 @@ export interface ConversationParts {
    */
   readonly solo?: SoloDialog;
   /**
+   * The reading of the bill (see "The reading of the bill"). Without it the call reads nothing by
+   * itself: "Connected." goes on with what to ask, and a checkout marked ready is told with its total
+   * alone.
+   */
+  readonly reading?: ReadingDialog;
+  /**
    * The parts of the call that hear the query facade's notices with the call's session
    * (`notice-listeners.ts`), each notice handed to them in this order (see "Notices"); those that
    * take them also get each line the call says, and the end of the call (see "The record of spoken
@@ -941,6 +1009,18 @@ export interface ConversationParts {
 const TOTAL: Question = Object.freeze({ field: 'total' });
 const LATEST_CHANGES: Question = Object.freeze({ field: 'changes' });
 const ALL_DISCOUNTS: Question = Object.freeze({ field: 'discount' });
+
+/** The question that every line of the bill is the answer to, read out a part at a time. */
+const WHOLE_BILL: OpenQuestion = Object.freeze({
+  ask: 'line',
+  of: 'all',
+  items: Object.freeze([]),
+  number: 0,
+});
+
+/** True when a list is the whole bill read out. */
+const isWholeBill = ({ question: { ask, of } }: ListPlace): boolean =>
+  ask === WHOLE_BILL.ask && of === WHOLE_BILL.of;
 
 const CLOSED: GuidedStep = Object.freeze({ kind: 'closed' });
 const ABANDONED: Resolution = Object.freeze({ kind: 'abandoned' });
@@ -1287,10 +1367,18 @@ function draftMade(made: unknown): boolean {
   }
 }
 
+/** What is kept of an utterance that was sent, for a report that it was cut off (`linesCut`). */
+interface SentUtterance {
+  /** Its place in the reading of the bill. */
+  readonly place: ReadingPlace;
+  /** Its place among the lines said (`HeardBy.place`). */
+  readonly heardTo: number;
+}
+
 /** Builds the call flow of one call over its dialog modules. */
 export function createConversationFlow(deps: DialogDeps, parts: ConversationParts): CallFlow {
   const { facades, logger, clock, scheduler } = deps;
-  const { welcome, resolver, draft, guided, alerts, help, pause } = parts;
+  const { welcome, resolver, draft, guided, alerts, help, pause, reading } = parts;
   const pairing = parts.pairing ?? createPairingDialog(deps);
   const outcomes = parts.outcomes ?? createOutcomesDialog(deps);
   const solo = parts.solo ?? createSoloDialog(deps);
@@ -1428,11 +1516,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   let answerStated: StatedAnswer | null = null;
   /** The same of the answer that is being said again as unheard, until it has been sent. */
   let unheardStated: StatedAnswer | null = null;
+  /** The line of the bill that the caller asked last to be told about; null when they never did. */
+  let askedToFollow: LineId | null = null;
   /**
    * Where the list goes on that the last line with open answers asked about; null when it asked
    * nothing, and once that question is over (see "Shall I go on").
    */
   let listLeft: ListPlace | null = null;
+  /** The last such place that the reading of the bill gave (`goOnFrom`). */
+  let readingList: ListPlace | null = null;
   /** Ends the wait for "One moment." of the latest question. Calling it again does nothing. */
   let stopWaiting: () => void = () => undefined;
   /**
@@ -1440,6 +1532,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * until the caller did something else after it was ended.
    */
   let withResolver: Turn | null = null;
+  /** How many safety lines the call has said, and how many it had as that turn was handed on. */
+  let safetyLines = 0;
+  let safetyBefore = 0;
+  /** See "A question that was lost with the bill". */
+  const lostQuestion = createLostQuestion(scheduler, (turn) => {
+    questionLost(turn);
+  });
   /** See "A sound with no words". */
   const wordlessSound = createWordlessSound(scheduler, () => {
     noWordsCame();
@@ -1469,6 +1568,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * one was (see "When the lines said have been spoken").
    */
   let spokenBy = 0;
+  /** The same, but that a line that was cut off is over then: for the scans of a demo. */
+  const heardLines = createHeardBy(clock);
   /**
    * How long the lines said so far take to say, all together, by the same estimate. A line's place
    * among them is this time as the line was sent, so what has been added since is the lines after it.
@@ -1484,6 +1585,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   let saidUnsent = false;
   /** The words of the line that `saidUnsent` is about; null once an utterance was sent. */
   let unsentWords: string | null = null;
+  /** What the notice listeners gave back for that line, to be called once it was heard (`tellHeard`). */
+  let unsentEnds: readonly (() => void)[] = [];
+  /** Every utterance sent, by what `lineSent` gave back for it. */
+  const sentUtterances = new WeakMap<() => void, SentUtterance>();
   /**
    * The line of the outcomes dialog or the solo dialog rendered last, until `tellSaid` takes it in
    * the same step, for the review total (`reviewTotalSaid`). One that gave no words stays here until
@@ -2031,6 +2136,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       }
     });
     applyInput(target, next);
+    // An open keypad menu holds the reading of the bill.
+    reading?.changed();
   };
 
   /**
@@ -2177,12 +2284,16 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * An input of the caller has come, words or a key: the times that this puts off are told
-   * (`callerActed`), and what the caller's voice has ended before it no longer matters (see "A sound
-   * with no words"). A list that the call asked about goes on only for this input: words take its
-   * place before they are reported here (`handling.speech`), and nothing after them can.
+   * (`callerActed`), the reading of the bill stops for it, and what the caller's voice has ended
+   * before it no longer matters (see "A sound with no words"). A list that the call asked about goes
+   * on only for this input: words take its place before they are reported here (`handling.speech`),
+   * and nothing after them can. A key ends what was being said, before the solo dialog looks at that
+   * (`heard-by.ts`).
    */
-  const inputCame = (): void => {
+  const inputCame = (by: 'words' | 'key'): void => {
+    if (by === 'key') heardLines.key();
     callerActed(false);
+    reading?.caller(by);
     wordlessSound.stop();
     listLeft = null;
     if (withResolver?.isCurrent() === false) withResolver = null;
@@ -2223,6 +2334,61 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     });
   };
 
+  /** True while the resolver works out words of the caller that are still current. */
+  const resolving = (): boolean => withResolver?.isCurrent() === true;
+
+  /**
+   * The resolver has given up this turn, since what the call can tell of its bill changed (see "A
+   * question that was lost with the bill"). The words are worked out no longer, so they hold nothing
+   * back any more. The line is worded as it is sent: it has no words when the safety line about the
+   * loss was said since the question, which is sent before it, and when the bill can be read again by
+   * then it asks for the question again. While a confirmation is pending nothing is said here: the
+   * gate then has its question read again, or the draft dialog has said why it ended.
+   */
+  const questionLost = (turn: Turn): void => {
+    const target = held;
+    if (withResolver === turn) withResolver = null;
+    if (!over && target !== null && nothingPending(target)) {
+      const before = safetyBefore;
+      let first = true;
+      places.during(() => {
+        say(target, () => {
+          const told = first && safetyLines !== before;
+          first = false;
+          if (told) return '';
+          return viewNow().available ? SAY_AGAIN : BILL_LOST_WHILE_ASKED;
+        });
+      });
+    }
+    reading?.changed();
+  };
+
+  /**
+   * Where a yes goes on with the bill that the reading has asked about (`ReadingCall.goOnFrom`). With
+   * nothing left to go on with, only a place that the reading gave is taken away.
+   */
+  const goOnFrom = (from: number | null): void => {
+    const before = readingList;
+    const view = viewNow();
+    readingList =
+      from === null || !view.available
+        ? null
+        : { question: WHOLE_BILL, from, bill: billVersion(view) };
+    if (readingList !== null || listLeft === before) listLeft = readingList;
+  };
+
+  /** The call can hear about its bill: what is on it is read out, and what comes. */
+  const startReading = (target: FlowSession): void => {
+    reading?.start({
+      session: target,
+      workingOut: () => resolving() || wordlessSound.waiting(),
+      menuOpen: () => GUIDED_CONTEXTS.has(context),
+      mayAsk: () => mayAskToGoOn(target),
+      mayOffer: () => mayAskCashier(facades.request),
+      goOnFrom,
+    });
+  };
+
   /** The solo dialog is told that the call entered its demo (`SoloDialog.started`). */
   const startSoloDialog = (target: FlowSession): void => {
     soloOn = true;
@@ -2230,7 +2396,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       solo.started({
         session: target,
         spokenBy: () => spokenBy,
-        workingOut: () => withResolver?.isCurrent() === true,
+        workingOut: resolving,
+        ...(reading === undefined
+          ? {}
+          : { heardBy: () => heardLines.at(), readingOver: () => reading.over() }),
         say: (words) => {
           inSolo(() => {
             places.during(() => {
@@ -2252,8 +2421,23 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * `words` were just said. When they are the review total with its repeat offer, in words or with
-   * the key, on a checkout marked ready and with the total stated, the solo dialog is told
+   * The review total from this view, in each form that ends with an offer, to know it by: to say it
+   * again, in words or with the key, and to read every item, which only a bill with items gets.
+   */
+  const reviewTotalsFrom = (view: BasketView): readonly string[] => {
+    const again = [reviewTotalWords(view, true, true), reviewTotalWords(view, true, false)];
+    if (reading === undefined) return again;
+    const items = readyWords(view, 'readItems').text;
+    return [
+      ...again,
+      readyWords(view, 'key7').text,
+      ...(items.endsWith(READ_EVERY_ITEM) ? [items] : []),
+    ];
+  };
+
+  /**
+   * `words` were just said. When they are the review total with its offer, to read every item or to
+   * say it again, on a checkout marked ready and with the total stated, the solo dialog is told
    * (`SoloDialog.reviewTotalSaid`). Decided from those words and the view they came from: nothing
    * is read again.
    */
@@ -2263,10 +2447,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       const { view } = worded;
       if (!view.available || view.state !== 'READY') return;
       if (statedFrom(view, TOTAL).length === 0) return;
-      const offered = [true, false].some(
-        (inWords) => words === reviewTotalWords(view, true, inWords),
-      );
-      if (offered) solo.reviewTotalSaid();
+      if (reviewTotalsFrom(view).includes(words)) solo.reviewTotalSaid();
     });
   };
 
@@ -2280,12 +2461,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * The basket is gone: alerts stop following it, nothing remembered about it is kept, no list goes on,
-   * and the solo dialog stops.
+   * The basket is gone: nothing of it is read, alerts stop following it, nothing remembered about it
+   * is kept, no list goes on, and the solo dialog stops.
    */
   const basketEnded = (): void => {
     stopWaiting();
+    lostQuestion.stop();
     wordlessSound.stop();
+    reading?.stop();
     listLeft = null;
     stopSoloDialog();
     guard('alerts', () => {
@@ -2297,11 +2480,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * The call can hear about its basket: the linked call of a mode, and its first line. On a staffed
-   * call the last sentence of that line says what to ask: it is said only while the call is still in
-   * the linked call it was queued in (`keySentence`) and speech is not paused as it is sent, and
-   * otherwise the line is its first sentence alone (`linkedLine`). A solo demo begins with an empty
-   * bill, so its line asks for nothing. The call's count of failures starts here.
+   * The call can hear about its basket: the linked call of a mode, and its first line, "Connected." or
+   * the solo start line, which the reading of the bill follows. The call's count of failures starts
+   * here.
+   * Without a reading, the line of a staffed call goes on to say what to ask: only while the call is
+   * still in the linked call it was queued in (`keySentence`) and speech is not paused as it is sent,
+   * and otherwise the line is its first sentence alone (`linkedLine`).
    */
   const enterLinked = (target: FlowSession, next: CallMode): void => {
     mode = next;
@@ -2320,12 +2504,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     });
     enter(target, 'linked');
     startAlerts(target);
-    const stillLinked = keySentence('linked');
+    const saysWhatToAsk = reading === undefined ? keySentence('linked') : () => false;
     say(target, () => {
-      const inPlace = stillLinked();
+      const inPlace = saysWhatToAsk();
       return linkedLine(next, inPlace && !pausedNow(target));
     });
     log({ event: 'conversationLinked', mode: next }, 'the conversation reached its basket');
+    startReading(target);
     if (next === 'solo') startSoloDialog(target);
   };
 
@@ -2833,8 +3018,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       if (queued !== null) takeBack(target, queued);
       queued = queue();
     });
-    const reading = readingId();
-    if (reading !== waited) opened = reading;
+    const readNow = readingId();
+    if (readNow !== waited) opened = readNow;
     return cameTo;
   };
 
@@ -3073,9 +3258,26 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
+   * The last line of the reading of the bill again, when it is the last thing that the call has said
+   * (`WatchedSessions.lastSaid`): the same items, or the total, worded afresh as the line is sent. The
+   * outcomes that the queue kept are released first, as for every repeat. The line holds for the
+   * context, as any answer said again does. False when something else was said last.
+   */
+  const readAgain = (target: FlowSession): boolean => {
+    if (reading === undefined) return false;
+    const again = watched.watch(() => reading.again(watched.lastSaid(target), target));
+    place(again.queued.said, 'context');
+    if (again.threw || !again.result) return false;
+    replayKeptOutcomes(target);
+    return true;
+  };
+
+  /**
    * 7, or a repeat asked for in speech with nothing pending: the last answer again, through the
-   * help dialog, which is asked every time but the first case below, so that the queue also
+   * help dialog, which is asked every time but the first two cases below, so that the queue also
    * releases the outcomes it kept (`SpeechQueue.repeat`).
+   * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), and the last
+   *   line said is one of the reading of the bill, that line again (`readAgain`).
    * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), and the
    *   last line said is a request's outcome (`saidOutcomeLast`) and the latest request can be read
    *   now, or the answer it would say told that nothing was sent before a request was sent
@@ -3114,6 +3316,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const repeatLast = (target: FlowSession): void => {
     const behind = watched.answerWaiting(target);
+    if (!behind && readAgain(target)) return;
     if (
       !behind &&
       (watched.sentSinceNothingSent(target) ||
@@ -3373,6 +3576,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
   };
 
+  /** Whether the line that the caller asked last to be told about is followed. False when unknown. */
+  const followedStill = (): boolean => {
+    try {
+      return alerts.settings().watchedLineId === askedToFollow;
+    } catch {
+      return false;
+    }
+  };
+
   /**
    * The last answer, when the caller's voice surely cut it off before any of it was heard, no later
    * turn has settled it, and it is no question back (see "The line nobody heard"). Null otherwise,
@@ -3425,8 +3637,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const before = saidFor.get(unheard.render);
     if (before !== undefined && sameFailureLine(before, resolution)) return;
     const stated = answerStated;
-    const overtaken = (): boolean =>
-      stated !== null && (stated.overtaken || (unheard.aboutWatch && stated.alerted));
+    const watchOver = (): boolean =>
+      unheard.aboutWatch &&
+      (stated?.alerted === true || (reading?.readsItems() === true && !followedStill()));
+    const overtaken = (): boolean => stated?.overtaken === true || watchOver();
     if (overtaken()) return;
     if (statusLines.has(unheard.render)) replayKeptOutcomes(target);
     // Said again for words of the caller, whatever it first answered.
@@ -3514,6 +3728,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           });
         });
         watched.markWatchLines(target, queued.said);
+        askedToFollow = lineId;
         return null;
       }
       case 'stopWatch':
@@ -3666,9 +3881,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const stop = startWaitingLine(scheduler, target, live);
     stopWaiting = stop;
     withResolver = live;
+    safetyBefore = safetyLines;
     const answered = (resolution: Resolution, failedBefore: boolean): void => {
       finishTurn(target, live, resolution, failedBefore);
+      lostQuestion.settled(live, resolution.kind === 'abandoned');
       if (withResolver === live) withResolver = null;
+      // Words that are being worked out hold the reading of the bill.
+      reading?.changed();
     };
     void pending.then(
       (resolution) => {
@@ -3877,7 +4096,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * The caller's words after "Shall I go on?" (see "Shall I go on"): a clear yes gets the next part of
-   * the list, worded as it is sent, and a clear no "All right.". True when they were one of the two.
+   * the list, worded as it is sent, and a clear no "All right.". After a no to the whole bill the call
+   * does not read the rest of it by itself either. True when they were one of the two.
    * False leaves them to go the way of any other words: when they are anything else, when a
    * confirmation waits by now or that cannot be told, and when the caller's voice surely cut off the
    * line that asked before any of it was heard, since they are then no answer to it.
@@ -3888,8 +4108,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const last = watched.lastAnswer(target);
     if (last !== null && unheardStill(target, last.id)) return false;
     noFailure();
-    if (reply === 'enough') say(target, () => ALL_RIGHT);
-    else {
+    if (reply === 'enough') {
+      say(target, () => ALL_RIGHT);
+      if (isWholeBill(list)) reading?.restDeclined();
+    } else {
       sayOpenAnswers(target, false, (view, request, asks, mayAsk) =>
         nextPart(view, request, list, asks, mayAsk),
       );
@@ -3992,10 +4214,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * it is queued: it counts as an answer from outside the menu (`WatchedSessions.markClosingLines`),
    * which a repeat can say again once the menu has closed. The words of each rendering are left,
    * with their view, for `tellSaid` (`lastWorded`).
+   * On a call that reads its bill the review total ends by offering to read every item, when a yes
+   * said next would be taken up (`mayAskToGoOn`). It is then a question of the call's own, and a yes
+   * reads the whole bill from its start, as one to "Shall I go on?" does (`listLeft`). When it does
+   * not ask, it offers no list.
    */
   const sayOutcome = (target: FlowSession, line: OutcomeLine, ofRequest: boolean): void => {
     const namesKey = line.place === undefined ? null : keySentence(line.place);
     const { render } = line;
+    const mayAsk = reading === undefined ? undefined : (): boolean => mayAskToGoOn(target);
     const worded = (): string => {
       let view = NO_VIEW;
       const words = render(
@@ -4005,14 +4232,19 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           return view;
         },
         pausedNow(target),
+        mayAsk,
       );
       lastWorded = { words, view };
       if (ofRequest) outcomesSince?.push(lastWorded);
+      if (words.endsWith(READ_EVERY_ITEM)) {
+        listLeft = { question: WHOLE_BILL, from: 0, bill: billVersion(view) };
+      }
       return words;
     };
     if (ofRequest) requestOutcomes.add(worded);
     const { states, priority, coalesceKey, verifiedAt } = line;
-    const id = say(target, worded, states, { priority, coalesceKey, verifiedAt });
+    const asksBack = line.offersItems === true && mayAsk?.() === true;
+    const id = say(target, worded, states, { priority, coalesceKey, verifiedAt, asksBack });
     if (id !== null && line.priority === 'answer') watched.markClosingLines(target, [id]);
   };
 
@@ -4020,11 +4252,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * Asks the session to end the call, as the outcomes dialog's words say, once they are queued,
    * through the view, given the priorities of those words (`closing`; none when no words were
    * given): from then on the view drops every line that would be said after them (see "The end of
-   * the call"). When the words play relative to the end of the call is the session's to decide.
+   * the call"), and nothing more of the bill is read. When the words play relative to the end of the
+   * call is the session's to decide.
    */
   const endCall = (target: FlowSession, closing: readonly SpeechPriority[]): void => {
     try {
       watched.endAfter(target, closing);
+      reading?.stop();
     } catch {
       failed('end');
     }
@@ -4136,10 +4370,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * A notice of the call's query facade (see "Notices"), handed out inside the handling of the
    * notice (`places.during`), as a message is. Nothing of it throws into the facade's delivery.
    * When what the view can give changes, the resolver gives up the question it is working out, so
-   * the wait for its answer ends (see "The wait for an answer").
+   * the wait for its answer ends (see "The wait for an answer"). The reading of the bill hears it
+   * first, so that a line of it that waits is taken back before anything is said of the change.
    */
   const noticed = (notice: BasketNotice): void => {
-    if (notice.kind === 'availability') stopWaiting();
+    if (notice.kind === 'availability') {
+      stopWaiting();
+      const { view } = notice;
+      const ended = !view.available && view.reason === 'notLinked';
+      if (withResolver !== null && resolving() && !ended) lostQuestion.billChanged(withResolver);
+    }
+    reading?.noticed(notice);
     try {
       places.during(() => {
         handOut(notice);
@@ -4180,26 +4421,33 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * A line just rendered to words. The time it takes to say is counted (`spokenBy`), the solo dialog
-   * is told when it is the review total (`reviewTotalSaid`), and then the line is told to every
+   * is told when it is the review total (`reviewTotalSaid`), and then the line is told to the reading
+   * of the bill, which counts what it says of the bill (see "The reading of the bill"), and to every
    * listener that takes lines, in their order (see "The record of spoken facts"). It runs inside the
-   * rendering, straight after the line's own render function, and nothing here reads or changes the
-   * view unless a listener calls `SaidLine.view`. What the line states is asked once, for all of
-   * them; each gets an object of its own, whose view reads nothing more once its own `said` has
-   * returned or thrown, before the next listener is told. With no listener that takes lines, nothing
-   * is asked of the line. Nothing thrown here reaches the rendering (`watched-session.ts`).
+   * rendering, straight after the line's own render function. The view is read here only when a
+   * listener calls `SaidLine.view`, and by the reading for a line that states something. What the line
+   * states is asked once, for all of them; each listener gets an object of its own, whose view reads
+   * nothing more once its own `said` has returned or thrown, before the next one is told. What a
+   * listener gives back is kept for the end of the line (`tellHeard`). With no reading and no listener
+   * that takes lines, nothing is asked of the line. Nothing thrown here reaches the rendering
+   * (`watched-session.ts`).
    */
   const tellSaid = (line: RenderedLine): void => {
     const { priority, words, states } = line;
     const at = clock.now();
+    if (priority === 'safety') safetyLines += 1;
     const takes = estimatedSpeakingMs(words);
     spokenBy = Math.max(spokenBy, at) + takes;
+    heardLines.said(takes);
     saidMs += takes;
     saidUnsent = true;
     unsentWords = words;
+    unsentEnds = [];
     const worded = lastWorded;
     lastWorded = null;
     reviewTotalSaid(worded, words);
-    if (over || listeners.every((listener) => listener.said === undefined)) return;
+    const told = reading !== undefined || listeners.some((listener) => listener.said !== undefined);
+    if (over || !told) return;
     let stated: readonly Question[] = [];
     try {
       stated = states?.() ?? [];
@@ -4207,16 +4455,38 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       listenerFailed('states');
     }
     noteStated(line, stated);
+    reading?.said({ priority, words, states: stated });
+    const ends: (() => void)[] = [];
     for (const listener of listeners) {
       if (listener.said === undefined) continue;
       let telling = true;
       const view = (): BasketView => (telling ? viewNow() : NO_VIEW);
       try {
-        listener.said(Object.freeze<SaidLine>({ priority, words, states: stated, at, view }));
+        const end = listener.said(
+          Object.freeze<SaidLine>({ priority, words, states: stated, at, view }),
+        );
+        if (typeof end === 'function') ends.push(end);
       } catch {
         listenerFailed('said');
       } finally {
         telling = false;
+      }
+    }
+    unsentEnds = ends;
+  };
+
+  /**
+   * A line was reported as finished: the listeners are told by what they gave back for it as it was
+   * said. Only while the call reads every item, since what they do then is to leave a value that the
+   * shopper has heard to the reading, which tells the new one once it changes.
+   */
+  const tellHeard = (ends: readonly (() => void)[]): void => {
+    if (over || reading?.readsItems() !== true) return;
+    for (const end of ends) {
+      try {
+        end();
+      } catch {
+        listenerFailed('said');
       }
     }
   };
@@ -4301,7 +4571,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
     key(key: DtmfKey, session: FlowSession): void {
       if (over) return;
-      inputCame();
+      inputCame('key');
       justAnswered.forget();
       try {
         const target = watched.viewOf(session);
@@ -4324,7 +4594,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
     digitsCollected(entry: CollectedDigits, session: FlowSession): void {
       if (over) return;
-      inputCame();
+      inputCame('key');
       justAnswered.forget();
       try {
         const target = watched.viewOf(session);
@@ -4374,7 +4644,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       const target = watched.viewOf(session);
       // The list that these words may ask to go on with. It is theirs alone.
       const list = listLeft;
-      if (!over) inputCame();
+      if (!over) inputCame('words');
       // The turn's arrival: every failure logged from here to the end of this method counts for it,
       // the draft dialog's own included.
       const before = stepFailures();
@@ -4474,7 +4744,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
     gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void {
       if (over) return;
-      inputCame();
+      inputCame('key');
       noteAnswer(result);
       // The key ended the confirmation: the lines of that consent or end, reported just before,
       // answer a key.
@@ -4505,7 +4775,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       session: FlowSession,
     ): void {
       if (over) return;
-      inputCame();
+      inputCame('words');
       noteAnswer(result);
       // The answer ended the confirmation: the lines of that consent or end, reported just before,
       // answer words.
@@ -4610,6 +4880,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     callerActive(): void {
       if (over) return;
       callerActed(true);
+      reading?.caller('sound');
       if (withResolver?.isCurrent() === false) {
         withResolver = null;
         wordlessSound.questionEnded();
@@ -4621,29 +4892,39 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     },
 
     /**
-     * An utterance was sent: the pairing dialog is told the words of the line it is, and its place
-     * among the lines said is kept for the report that it has finished (`lineFinished`). Neither is
-     * an input, so neither is run inside `places.during`. The pairing dialog is told only when the
-     * words sent, as the session gives them, are those of the line rendered last: a line whose send
-     * failed is not taken as sent when another utterance, such as a notice of the session, goes out
-     * after it. A session that gives no words tells the pairing dialog nothing. For its store and
-     * lane question the pairing dialog gives back what to call once the line is reported as
-     * finished, from when it counts the silence after it.
+     * An utterance was sent: the pairing dialog is told the words of the line it is, the reading of
+     * the bill is told of every one, and its place among the lines said is kept for the reports that
+     * it has finished (`lineFinished`) and that it was cut off (`linesCut`). None of this is an input,
+     * so none is run inside `places.during`. The pairing dialog is told only when the words sent, as
+     * the session gives them, are those of the line rendered last: a line whose send failed is not
+     * taken as sent when another utterance, such as a notice of the session, goes out after it. A
+     * session that gives no words tells the pairing dialog nothing. For its store and lane question
+     * the pairing dialog gives back what to call once the line is reported as finished, from when it
+     * counts the silence after it. As a line is reported as finished the reading is told first, so
+     * that the solo dialog finds what it has left to say as it stands then.
      */
     lineSent(sent?: string): () => void {
       const words = unsentWords;
+      const itself = words !== null && sent === words;
+      const ends = itself ? unsentEnds : [];
       unsentWords = null;
+      unsentEnds = [];
       const question: { finished: (() => void) | null } = { finished: null };
-      if (words !== null && sent === words) {
+      if (itself) {
         guard('pairing', () => {
           const finished = pairing.lineSent(words);
           if (typeof finished === 'function') question.finished = finished;
         });
       }
       const upTo = saidMs;
+      const heardTo = heardLines.place();
       const counted = saidUnsent;
       saidUnsent = false;
-      return () => {
+      const place = reading?.sent(sent);
+      const isOver = (): void => {
+        if (place !== undefined) reading?.finished(place);
+        tellHeard(ends);
+        heardLines.finished(heardTo, counted);
         lineFinished(upTo, counted);
         const { finished } = question;
         if (finished === null || over) return;
@@ -4651,6 +4932,25 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           finished();
         });
       };
+      if (place !== undefined) sentUtterances.set(isOver, { place, heardTo });
+      return isOver;
+    },
+
+    /**
+     * Lines of the call were cut off, or refused by the platform: the reading of the bill says again
+     * what they held of it, and the next item is not kept waiting for what was cut off (`heard-by.ts`).
+     * Nothing else is done for it, since the queue, the gate and the session have done their part, and
+     * a report is no input.
+     */
+    linesCut({ by, lines }: LinesCut): void {
+      if (over || reading === undefined) return;
+      const cut = lines.flatMap((line) => sentUtterances.get(line) ?? []);
+      // A line that the platform refused was never said, and what was sent before it goes on.
+      if (by !== 'refused') for (const { heardTo } of cut) heardLines.cut(heardTo);
+      reading.cut(
+        cut.map(({ place }) => place),
+        by,
+      );
     },
 
     ended(): void {
@@ -4666,6 +4966,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         pairing.stop();
       });
       wordlessSound.stop();
+      lostQuestion.stop();
+      reading?.stop();
       listLeft = null;
       stopSoloDialog();
       guard('alerts', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { CONNECTED } from '../../../../src/voice/dialog/controller/words.js';
+import { CONNECTED_ALONE as CONNECTED } from '../../../../src/voice/dialog/controller/words.js';
 import { NO_ACTION_PROMPT_INTERVAL_MS } from '../../../../src/voice/dialog/types.js';
 import { notUnderstoodAtWelcome } from '../../../../src/voice/dialog/welcome/index.js';
 import {
@@ -44,8 +44,8 @@ import {
  * is still playing, is the shopper's confirmation: the call says it waits for the cashier. 2 there
  * links nothing and leads back to the welcome, with the reason and the choices. In the wait no key
  * acts. The link is live only once the cashier accepts: then, and not before, the call says
- * "Connected. Ask about your bill, for example, what is my total." and the basket is there to ask
- * about. A caller who says nothing after the readback is asked once to say yes or no. When
+ * "Connected.", begins to read the bill by itself (F03), and the basket is there to ask about. A caller
+ * who says nothing after the readback is asked once to say yes or no. When
  * the pairing ends without the accept (the cashier rejects, or 30 seconds pass), the call says
  * pairing did not complete and goes back to the welcome. At the readback and in the wait 8 and 9
  * say nothing; any other key with no action gets "That key does nothing here." and nothing more.
@@ -167,9 +167,7 @@ describe('[T01][F01] the wait for the cashier', () => {
     call.fakes.pairing.accept();
     await h.settle();
     expect(h.fresh(), 'what the accept gets').toEqual([CONNECTED]);
-    expect(CONNECTED, 'the connected line').toBe(
-      'Connected. Ask about your bill, for example, what is my total.',
-    );
+    expect(CONNECTED, 'the connected line').toBe('Connected.');
     expect(h.inputMode(), 'the input once linked').toBe('conversation');
 
     h.press('3');

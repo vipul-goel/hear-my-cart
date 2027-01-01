@@ -12,7 +12,7 @@ import { keypad } from '../keypad/index.js';
 import { createPauseDialog, type PauseKeys } from '../pause/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import type { CallMode, DialogDeps, GuidedMenu } from '../types.js';
-import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
+import { createConversationFlow, type ConversationParts } from './index.js';
 import type { KeyPlaces } from './key-places.js';
 import {
   AFTER_MS,
@@ -58,7 +58,12 @@ import {
   type LostLine,
   type QueueFault,
 } from './menu-repeat-support.js';
-import { soloCall, staffedCall, type ConversationHarness } from './test-support.js';
+import {
+  partsWithoutReading,
+  soloCall,
+  staffedCall,
+  type ConversationHarness,
+} from './test-support.js';
 
 /*
  * Two faults around the lines whose last sentence holds only in one place of the call: it names a
@@ -525,7 +530,7 @@ async function callWithQueue(
   const resolver = wordsResolver();
   const options: Parameters<typeof soloCall>[0] = {
     flow: (deps) => {
-      const real = conversationParts(deps);
+      const real = partsWithoutReading(deps);
       const parts: ConversationParts = { ...real, resolver, guided: menu(real.guided) };
       return queueLosing(createConversationFlow(deps, parts), queue);
     },

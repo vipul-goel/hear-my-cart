@@ -35,6 +35,9 @@ import {
  * - Once speech is on again after a pause, "Speech is on again." is the last answer, whatever becomes
  *   of the request. The line for the pause is the last answer only while speech is paused. Then only
  *   keys work and no alert is said.
+ *
+ * The shopper has nothing read by itself after the opening, since alerts are told only then: of a line
+ * that was read by itself "repeat" and 7 say that line again.
  */
 
 const KEPT = 'Your request was not withdrawn and is still open.';
@@ -226,7 +229,7 @@ const aboutTheTea =
 
 /** The caller follows the tea, and the offer to withdraw the coffee was heard to its end. */
 async function offered(setting: Setting): Promise<QuestionCall> {
-  const call = new QuestionCall(setting);
+  const call = new QuestionCall({ ...setting, readsNothing: true });
   await call.linked();
   await call.pass(3_000);
   call.reply('Follow the tea.', aboutTheTea('watch'));

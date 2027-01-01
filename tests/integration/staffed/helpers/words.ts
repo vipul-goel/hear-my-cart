@@ -11,7 +11,6 @@ export {
   BREAD_READBACK,
   CODE_PROMPT,
   COFFEE_READBACK,
-  CONNECTED,
   NOTHING_HERE,
   ON_SCREEN,
   RICE_READBACK,
@@ -82,6 +81,26 @@ export function inWords(paise: number): string {
 export function totalLine(paise: number): string {
   return `Your current total is ${inWords(paise)}.`;
 }
+
+/* ------------------------------------------------------------------------------------------ *
+ * What a call reads of its bill by itself (F03). As built.
+ * ------------------------------------------------------------------------------------------ */
+
+/** The first line once a call is linked to a lane. What is on the bill follows, read by itself. */
+export const CONNECTED = 'Connected.';
+/** The sample bill at the link: every item, the total, and the store's one offer. */
+export const SAMPLE_READ: readonly string[] = [
+  'Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
+  'Tea, one box, one hundred sixty rupees.',
+  'Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+];
+/** Two filter coffees at the link, the bill of lane B in `openTwoLanes`. */
+export const BILL_B_READ: readonly string[] = [
+  'Filter coffee, two packets, five hundred twenty rupees.',
+  'Your current total is five hundred twenty rupees.',
+];
+/** An empty bill at the link. */
+export const NOTHING_SCANNED = 'Nothing is scanned yet. I will read each item as it is scanned.';
 
 /* ------------------------------------------------------------------------------------------ *
  * Pairing (F01 and section 8)
@@ -298,14 +317,36 @@ export function endBlocked(item: string): string {
   return `The checkout cannot be finished yet, because your request for ${item} is still open. You can ask for its status.`;
 }
 
-/** The review total after Ready. */
+/**
+ * How many items are said to be on the bill at Ready, by the total of the bills that the tests mark
+ * ready. They are the sample bill, with one or two units more or fewer, and, at 660 rupees, a bill of
+ * tea, bread and rice.
+ */
+const ITEMS_AT_READY: ReadonlyMap<number, string> = new Map([
+  [66_000, 'Three different items are on your bill, one of each.'],
+  [86_000, 'Four different items are on your bill, one of each.'],
+  [90_000, 'Four different items are on your bill, one of each.'],
+  [114_000, 'Four different items are on your bill, five units in all.'],
+  [124_000, 'Four different items are on your bill, six units in all.'],
+  [130_000, 'Four different items are on your bill, six units in all.'],
+]);
+
+function readyWith(totalPaise: number): string {
+  const items = ITEMS_AT_READY.get(totalPaise);
+  if (items === undefined) {
+    throw new Error(`No bill of ${String(totalPaise)} paise is written out as marked ready.`);
+  }
+  return `Your basket is marked ready for checkout. ${items} ${totalLine(totalPaise)}`;
+}
+
+/** The review total after Ready, with the offer to read the whole bill (F03). */
 export function reviewTotal(totalPaise: number): string {
-  return `Your basket is marked ready for checkout. ${totalLine(totalPaise)} Say repeat to hear it again.`;
+  return `${readyWith(totalPaise)} Shall I read every item?`;
 }
 
 /** The same while speech is paused, when words cannot work. */
 export function reviewTotalPaused(totalPaise: number): string {
-  return `Your basket is marked ready for checkout. ${totalLine(totalPaise)} Press 7 to hear it again.`;
+  return `${readyWith(totalPaise)} Press 7 to hear it again.`;
 }
 
 /** The bill changed while it was marked ready, and the outcome said next gives the new total. */
@@ -317,9 +358,9 @@ export function reviewWithdrawn(totalPaise: number): string {
   return `${REVIEW_WITHDRAWN} ${totalLine(totalPaise)}`;
 }
 
-/** 7 for the review total once the basket is no longer marked ready. */
+/** 7 for the review total once the basket is no longer marked ready, with the same offer. */
 export function noLongerReady(totalPaise: number): string {
-  return `Your basket is no longer marked ready. ${totalLine(totalPaise)} Say repeat to hear it again.`;
+  return `Your basket is no longer marked ready. ${totalLine(totalPaise)} Shall I read every item?`;
 }
 
 /** Ready, while the total cannot be given because the register sends nothing. */

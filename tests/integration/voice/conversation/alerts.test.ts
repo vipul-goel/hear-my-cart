@@ -19,11 +19,12 @@ import {
 
 /*
  * Watches and alerts in a whole call (docs/FEATURES.md, F03 and section 6.6; docs/TEST_PLAN.md,
- * T05; docs/EDGE_CASES.md, EC-SPEECH): routine scans are silent unless the caller opted in; a
- * watched item's change gives one neutral alert, and scans of other goods give none; one logical
- * change gives one announcement even when a watch and repeat alerts both match; repeat alerts are
- * switched on and off by speech, and on opt-in the repeats already present are mentioned once.
- * Alerts go through the call's own speech queue and never through the language model.
+ * T05; docs/EDGE_CASES.md, EC-SPEECH), for a caller who has turned the reading of the bill off:
+ * routine scans are silent unless the caller opted in; a watched item's change gives one neutral
+ * alert, and scans of other goods give none; one logical change gives one announcement even when a
+ * watch and repeat alerts both match; repeat alerts are switched on and off by speech, and on opt-in
+ * the repeats already present are mentioned once. Alerts go through the call's own speech queue and
+ * never through the language model.
  *
  * A register event delivered twice is checked where the real query facade is in place, in the
  * dialog's alert specification (apps/server/test/spec/dialog/alerts/alerts.test.ts): the fake
@@ -36,9 +37,12 @@ const FOLLOW_THE_COFFEE = 'follow the coffee';
 const REPEAT_ALERTS_ON = 'turn on repeat alerts';
 const REPEAT_ALERTS_OFF = 'turn off repeat alerts';
 
-/** A solo call on the sample basket whose model understands following and the alert switches. */
+/**
+ * A solo call on the sample basket whose model understands following and the alert switches. Nothing
+ * of its bill is read by itself any more: while every change is read, an alert adds nothing.
+ */
 async function soloCall(): Promise<Conversation> {
-  const conversation = await dialIn();
+  const conversation = await dialIn({ readsNothing: true });
   await startSolo(conversation);
   conversation.model.answer(
     FOLLOW_THE_COFFEE,

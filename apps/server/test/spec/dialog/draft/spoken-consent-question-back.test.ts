@@ -639,6 +639,8 @@ interface NoAnswer {
    * that tracker can tell, and it still waits to be read again: the yes came too early for it.
    */
   readonly readAgainBefore?: true;
+  /** The shopper has nothing read by itself, so that an alert is told. */
+  readonly readsNothing?: true;
 }
 
 /** The question back is sent, and then this. */
@@ -710,6 +712,7 @@ const NO_ANSWER: readonly NoAnswer[] = [
   {
     title: 'after an alert that was sent since',
     readAgainBefore: true,
+    readsNothing: true,
     act: async (call) => {
       call.reply('Follow the rice.', ({ candidates }: IntentContext): FakeIntentStep => {
         const rice = candidates.find(({ label }) => /\brice\b/i.test(label));
@@ -740,8 +743,8 @@ describe.each(titledSettings(EVERY_TRACKER))(
   (_title, setting) => {
     it.each(NO_ANSWER.map((way) => [way.title, way] as const))(
       '[T06] %s: nothing is sent, the model does not see it, and the question about the coffee comes again',
-      async (_what, { act, readAgainBefore = false }) => {
-        const call = await heardOut(setting);
+      async (_what, { act, readAgainBefore = false, readsNothing }) => {
+        const call = await heardOut({ ...setting, readsNothing });
         await act(call);
         call.expectNothing();
         expect(call.asked).not.toContain('Yes.');

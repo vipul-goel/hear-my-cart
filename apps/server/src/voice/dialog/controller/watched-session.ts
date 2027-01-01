@@ -42,7 +42,9 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * notes nothing of the line itself. It is not watched, never counts as waiting, as the last answer
  * sent or as the last line said, and is not told to `rendered`. Once the end of the call was asked,
  * the session does not queue it. What the session says of the lines it has sent (`cutUnheard`,
- * `askedBackLast`) is asked of it each time; where it does not say it, the answer is no.
+ * `askedBackLast`) is asked of it each time; where it does not say it, the answer is no. What waits
+ * before a line of the reading (`aheadOfReading`) is asked of it as well, and is only there when the
+ * session has it.
  *
  * Which ids are noted. While the conversation watches (`watch`), `say` notes the id of each answer
  * it queues: in `said` when it has no coalescing key, as every dialog says its lines but for the
@@ -124,12 +126,13 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * one said again by `repeat`, the id that `repeat` gave. A copy that the queue sends again after a
  * platform error has an id the view does not see, so the line then has none.
  *
- * Which line was said last (`lastSaid`). The last line of any of the four priorities, queued through
- * the view and not marked as a line of the keypad menu, whose rendering gave words, at its first
- * rendering or a later one: an outcome that the queue kept and says again counts again. The view
- * gives the line's own render function, by which the conversation knows the line, also when the call
- * that queued it threw. Whether the socket took the words cannot be seen here either. The lines of
- * the consent gate and of the session itself do not pass through the view, and never count.
+ * Which line was said last (`lastSaid`). The last line of any priority, the reading of the bill
+ * included, queued through the view and not marked as a line of the keypad menu, whose rendering
+ * gave words, at its first rendering or a later one: an outcome that the queue kept and says again
+ * counts again. The view gives the line's own render function, by which the conversation knows the
+ * line, also when the call that queued it threw. Whether the socket took the words cannot be seen
+ * here either. The lines of the consent gate and of the session itself do not pass through the view,
+ * and never count.
  *
  * Whether a repeat would say "Nothing was sent." too late (`sentSinceNothingSent`). The conversation
  * tells the view of each request sent (`requestSent`). The view notes of each answer whether the
@@ -163,11 +166,11 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * view's own `end`), the view hands the queue only the lines that the queue would send before the
  * words that end the call while those words still wait. The queue sends the most urgent line
  * first, and the oldest first within a priority, so a line queued later goes before those words
- * only when it is more urgent than the least urgent of them; alerts are not counted among them,
- * since the queue drops alerts as it ends the call. The words are the priorities `endAfter` is
- * given. With none, and when `end` is called alone, as the welcome menu does just after it queues
- * its goodbye, an answer, they count as an answer, so that only safety lines and outcomes are
- * handed on.
+ * only when it is more urgent than the least urgent of them; alerts and lines of the reading are not
+ * counted among them, since the queue drops both as it ends the call. The words are the priorities
+ * `endAfter` is given. With none, and when `end` is called alone, as the welcome menu does just
+ * after it queues its goodbye, an answer, they count as an answer, so that only safety lines and
+ * outcomes are handed on.
  * - Every other line is dropped by the view: it is not handed to the queue, not noted, and never
  *   counted as waiting, and it gets an id of the view's own, which names nothing sent; `cancel`
  *   with that id drops nothing and gives false. Each line the view drops is told to `dropped` once,
@@ -175,7 +178,7 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * - `repeat` repeats nothing and gives null, as when there is nothing to repeat, and nothing is
  *   told to `dropped`: the line said again would follow those words, and the queue releases the
  *   outcomes it kept as it ends the call.
- * - A line whose priority is none of the four is handed on as before, for the queue to refuse.
+ * - A line whose priority is none that there is is handed on as before, for the queue to refuse.
  * - The lines handed on are the queue's. Once the queue has sent the end of the call, it drops
  *   every later line itself and leaves no trace of it: a safety line or an outcome handed on then,
  *   and a copy that it would send again after a platform error, are not said and not logged.
@@ -396,9 +399,12 @@ interface Viewed {
 /** The priorities whose lines the queue sends before any answer. */
 const ABOVE_ANSWER: ReadonlySet<SpeechPriority> = new Set<SpeechPriority>(['safety', 'outcome']);
 
-/** Where a priority stands in the queue's order: 0 for the most urgent; -1 for none of the four. */
+/** Every priority in the order of the queue, the most urgent first. */
+const IN_ORDER: readonly SpeechPriority[] = [...SPEECH_PRIORITIES, 'reading'];
+
+/** Where a priority stands in the queue's order: 0 for the most urgent; -1 for none of them. */
 function rankOf(priority: unknown): number {
-  return (SPEECH_PRIORITIES as readonly unknown[]).indexOf(priority);
+  return (IN_ORDER as readonly unknown[]).indexOf(priority);
 }
 
 const ANSWER_RANK = rankOf('answer');
@@ -407,13 +413,14 @@ const NOTHING_IN_PLACE: InPlace = Object.freeze({ words: '' });
 
 /**
  * The rank from which a line queued once the end is asked would be said after the words that end
- * the call: the least urgent of those words, alerts aside; an answer when there are none.
+ * the call: the least urgent of those words, alerts and the reading aside; an answer when there are
+ * none.
  */
 function endFromOf(closing: readonly SpeechPriority[]): number {
   let from: number | null = null;
   for (const priority of closing) {
     const rank = rankOf(priority);
-    if (rank === -1 || priority === 'alert') continue;
+    if (rank === -1 || priority === 'alert' || priority === 'reading') continue;
     from = from === null ? rank : Math.max(from, rank);
   }
   return from ?? ANSWER_RANK;
@@ -655,7 +662,7 @@ export function watchSessions(
       return id;
     };
 
-    const { sayAside } = session.speech;
+    const { sayAside, aheadOfReading } = session.speech;
     const speech: FlowSpeechQueue = Object.freeze({
       say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
         // Anything but a line with a priority and a render function goes on as it is, to be refused.
@@ -701,6 +708,7 @@ export function watchSessions(
       cutUnheard: (id: UtteranceId): boolean => session.speech.cutUnheard?.(id) === true,
       askedBackLast: (): boolean => session.speech.askedBackLast?.() === true,
       ...(sayAside === undefined ? {} : { sayAside }),
+      ...(aheadOfReading === undefined ? {} : { aheadOfReading }),
     });
     const view: FlowSession = Object.freeze({
       handle: session.handle,

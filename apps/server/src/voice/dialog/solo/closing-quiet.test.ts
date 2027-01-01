@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { conversationParts, createConversationFlow } from '../controller/index.js';
+import { createConversationFlow } from '../controller/index.js';
 import { COFFEE, itemLineOf, wordsResolver } from '../controller/key-lines-support.js';
 import {
+  partsWithoutReading,
   sendRemovalOfFirstItem,
   soloCall,
   type ConversationHarness,
@@ -489,7 +490,7 @@ async function toldCall(does: () => void = () => undefined): Promise<Told> {
           real.reviewTotalSaid();
         },
       };
-      return createConversationFlow(deps, { ...conversationParts(deps), solo });
+      return createConversationFlow(deps, { ...partsWithoutReading(deps), solo });
     },
   });
   return {

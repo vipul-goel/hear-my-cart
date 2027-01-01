@@ -51,8 +51,16 @@ interface ToldFact {
   readonly holds: (view: BasketFacts, toldSince: (key: string) => boolean) => boolean;
 }
 
+/** The line that gave an answer. */
+export interface AnsweringLine {
+  /** Its place among the lines that were told, counted up. */
+  readonly nth: number;
+  /** The call's clock when it has been said, as far as can be estimated. */
+  readonly until: number;
+}
+
 /** The answer to one question, as a line gave it. */
-export interface Statement {
+export interface Statement extends AnsweringLine {
   readonly question: Question;
   /** The revision of the bill the words came from. */
   readonly revision: number;
@@ -62,8 +70,6 @@ export interface Statement {
    * at like any others, and do not count as told: what an earlier line said is still to be corrected.
    */
   readonly said: boolean;
-  /** The call's clock when the line that gave it has been said, as far as can be estimated. */
-  readonly until: number;
   /** True when the bill was found to say otherwise while the line may still have been playing. */
   readonly owed: boolean;
 }
@@ -237,7 +243,7 @@ export function withStatement(
   statements: readonly Statement[],
   view: BasketFacts,
   { unnamed, ...question }: Question,
-  until: number,
+  line: AnsweringLine,
 ): readonly Statement[] {
   const said = unnamed !== true;
   const others = statements.filter(
@@ -248,7 +254,42 @@ export function withStatement(
   );
   const facts = factsTold(view, question);
   if (facts.length === 0) return others;
-  return [...others, { question, revision: view.revision, facts, said, until, owed: false }];
+  const { revision } = view;
+  return [...others, { question, revision, facts, said, ...line, owed: false }];
+}
+
+/**
+ * The statements after a line whose own facts need no correction: those that told the same, which it
+ * has told anew. The line counts as told for as long as an earlier statement is kept, so that what
+ * both told is not corrected in the earlier one. With none to settle it leaves nothing.
+ */
+export function withTold(
+  statements: readonly Statement[],
+  view: BasketFacts,
+  question: Question,
+  nth: number,
+): readonly Statement[] {
+  const until = statements.reduce(
+    (last, one) => Math.max(last, one.until),
+    Number.NEGATIVE_INFINITY,
+  );
+  const after = withStatement(statements, view, question, { nth, until });
+  if (after.every((one) => one.nth === nth)) return [];
+  // Whatever becomes of the bill, nothing is owed for this line.
+  const settled = (facts: readonly ToldFact[]): readonly ToldFact[] =>
+    facts.map(({ key }) => ({ key, holds: () => true }));
+  return after.map((one) => (one.nth === nth ? { ...one, facts: settled(one.facts) } : one));
+}
+
+/**
+ * The statements once this line, and every line before it, has been heard to its end: only those that
+ * are owed a correction by then are left of them, and these for as long as they are owed it.
+ */
+export function heardUpTo(statements: readonly Statement[], nth: number): readonly Statement[] {
+  return statements.flatMap((statement) => {
+    if (statement.nth > nth) return [statement];
+    return statement.owed ? [{ ...statement, until: Number.NEGATIVE_INFINITY }] : [];
+  });
 }
 
 /** The keys of the facts told by the statement at this place, and by none after it, that are false. */

@@ -13,13 +13,16 @@ import {
   isSentence,
   keyboard,
 } from '../../../../apps/server/src/dev/caller/test-support.js';
+import { linesOfTheReading } from '../../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
 import { createTestApp, type TestApp } from '../../../support/harness.js';
 import { waitToSpeakMs } from '../../../support/mock-relay-caller/index.js';
+import { DEMO_READ } from '../../solo/helpers/words.js';
 import { Cashier, type RegisterHost } from '../../staffed/helpers/cashier.js';
 import { Pump } from '../../staffed/helpers/pump.js';
 import {
   CODE_PROMPT,
   CONNECTED,
+  SAMPLE_READ,
   WAITING_FOR_CASHIER,
   WELCOME,
   laneReadback,
@@ -44,9 +47,6 @@ export const APPLIED = Object.freeze({ outcome: 'applied' });
 export const SAMPLE_TOTAL = 114_000;
 /** The guard window after a readback, in milliseconds: the default of docs/FEATURES.md, 7.5. */
 export const GUARD_MS = 300;
-
-/** Longer than the five scans of a demo take once its first line was shown, at one a second. */
-const SCANNED_AFTER_MS = 10_000;
 
 /** So long after a moment a person begins to type these words, so that they come late enough to count. */
 export const waitToTypeMs = (words: string): number => waitToSpeakMs(words, TYPING_MS);
@@ -225,7 +225,11 @@ export class Shop implements RegisterHost {
   /** What holds at the end of every test. */
   async check(): Promise<void> {
     await this.settle();
-    for (const person of this.#people) person.check();
+    for (const person of this.#people) {
+      person.check();
+      // It fails when a line of the reading was sent between a question and its yes.
+      linesOfTheReading(this.server.capture.records(), person.call);
+    }
     for (const cashier of this.#cashiers) {
       expect([...cashier.violations(), ...cashier.lapses()]).toEqual([]);
       const held = this.services.store.current(cashier.lane)?.basket;
@@ -397,8 +401,16 @@ export class Person {
   }
 }
 
-/** Links a person at the welcome to a lane: 2, a new code, 1, and the cashier's Accept. */
-export async function pair(shop: Shop, cashier: Cashier, person: Person): Promise<void> {
+/**
+ * Links a person at the welcome to a lane: 2, a new code, 1, and the cashier's Accept. The call then
+ * reads the whole bill by itself, and the total: the sample, unless the test says what is on it.
+ */
+export async function pair(
+  shop: Shop,
+  cashier: Cashier,
+  person: Person,
+  bill: readonly string[] = SAMPLE_READ,
+): Promise<void> {
   expect(await cashier.issueCode()).toEqual(APPLIED);
   await person.presses('2', CODE_PROMPT);
   await person.presses(cashier.code(), laneReadback(cashier.lane));
@@ -408,15 +420,16 @@ export async function pair(shop: Shop, cashier: Cashier, person: Person): Promis
   await person.sees(...agent(CONNECTED));
   expect(cashier.pairing()?.status).toBe('linked');
   expect(shop.services.pairing.linkOf(person.call)).toMatchObject({ lane: cashier.lane });
+  await person.sees(...agent(...bill));
 }
 
 /**
  * The demo of this person began just now and its first line was shown to its end. Nothing is typed
- * while the simulated cashier scans the items one by one, until the sample is on the bill. From
- * outside nothing shows it: only the time passes, longer than the scans take.
+ * while the simulated cashier scans the items one by one, until the sample is on the bill. The call
+ * reads each item by itself as it is scanned, and the total at the end.
  */
 export async function untilScanned(person: Person): Promise<void> {
-  await person.seesNothingFor(SCANNED_AFTER_MS);
+  await person.sees(...agent(...DEMO_READ));
 }
 
 /** A person at the welcome who presses 1, and whose bill was then scanned to the end. */

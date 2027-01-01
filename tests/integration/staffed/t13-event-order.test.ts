@@ -14,6 +14,7 @@ import {
   billNowShows,
   expectOutcomeOnce,
   expectUntouched,
+  hearUntilSilent,
   markLane,
   openTwoLanes,
   plainAnswer,
@@ -23,6 +24,7 @@ import {
   type ModelAnswer,
   type Party,
   type World,
+  type WorldOptions,
 } from './helpers/index.js';
 
 /*
@@ -54,6 +56,11 @@ const FOLLOWING = 'I am now following instant coffee. I will tell you when it ch
 const THREE_ALERT = 'Three packets of instant coffee are on the register.';
 const ONE_ALERT = 'One packet of instant coffee is on the register.';
 
+/* The same two changes as the call reads them by itself, and the total of the first. As built. */
+const THREE_READ = 'Instant coffee again. Three packets now, seven hundred twenty rupees.';
+const ONE_READ = 'Instant coffee. One packet left on your bill, two hundred forty rupees.';
+const TOTAL_1380 = 'Your current total is one thousand three hundred eighty rupees.';
+
 /** 2 after the offer to withdraw. As built. */
 const KEPT_OPEN = 'Your request was not withdrawn and is still open.';
 
@@ -72,8 +79,8 @@ interface Checkout {
 }
 
 /** Two linked lanes; lane B is marked, and nothing of what follows may reach it. */
-async function openCheckout(): Promise<Checkout> {
-  const { world, a, b } = await openTwoLanes({ app: 'tappedEvents' });
+async function openCheckout(shoppers: Pick<WorldOptions, 'readsNothing'> = {}): Promise<Checkout> {
+  const { world, a, b } = await openTwoLanes({ app: 'tappedEvents', ...shoppers });
   world.model.whenAsked(HOW_MANY, countOfCoffee());
   return { world, a, other: markLane(world, b), tap: world.eventsOf(a.cashier) };
 }
@@ -84,11 +91,9 @@ function countOfCoffee(delayMs = 0): ModelAnswer {
   });
 }
 
-/** What is playing is heard out, and nothing follows it. */
+/** What is playing is heard out, and nothing follows it but what is read of the bill. */
 async function expectSilence(world: World, { caller }: Party): Promise<void> {
-  const { coalesceMs, alertQuietMs } = world.config.timing;
-  await caller.hearOut();
-  await world.pass(coalesceMs + alertQuietMs);
+  await hearUntilSilent(world, caller);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
 }
 
@@ -213,7 +218,7 @@ describe('[T13] register events out of order or delivered again', () => {
   });
 
   it('[T13] every event of the lane delivered a second time, in its order and then backwards: nothing is said, no alert is repeated and no older total or count comes back [EC-FRESH-06]', async () => {
-    const { world, a, other, tap } = await openCheckout();
+    const { world, a, other, tap } = await openCheckout({ readsNothing: true });
     const { cashier, caller } = a;
     world.model.whenAsked(
       'Follow the coffee.',
@@ -239,6 +244,29 @@ describe('[T13] register events out of order or delivered again', () => {
     await expectSilence(world, a);
     tap.deliver(...events.toReversed());
     await expectSilence(world, a);
+    await expectAnswers(world, a, TOTAL_900, ONE_COFFEE_LEFT);
+    expectUntouched(other, a);
+  });
+
+  it('[T13] the same where every change is read by itself: each is read once, and nothing of the bill is read again [EC-FRESH-06]', async () => {
+    const { world, a, other, tap } = await openCheckout();
+    const { cashier, caller } = a;
+    for (const [quantity, line, total] of [
+      [3, THREE_READ, TOTAL_1380],
+      [1, ONE_READ, TOTAL_900],
+    ] as const) {
+      expect(await cashier.setQuantity(ITEMS.coffee, quantity)).toEqual(APPLIED);
+      await expectSilence(world, a);
+      expect(caller.read()).toEqual([line, total]);
+    }
+
+    const events = tap.seen();
+    expect(events.filter(({ kind }) => kind === 'lineChanged')).toHaveLength(2);
+    for (const again of [events, events.toReversed()]) {
+      tap.deliver(...again);
+      await expectSilence(world, a);
+      expect(caller.read(), 'nothing is read again').toEqual([]);
+    }
     await expectAnswers(world, a, TOTAL_900, ONE_COFFEE_LEFT);
     expectUntouched(other, a);
   });

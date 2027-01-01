@@ -354,7 +354,8 @@ describe.each(settings)(
     });
 
     it('[T06][F05] after something else was said since the question: the line of before', async () => {
-      const call = await heardOut(setting);
+      // An alert is told only to a shopper who does not have every item read.
+      const call = await heardOut({ ...setting, readsNothing: true });
       call.reply('Follow the tea.', (context) => {
         const tea = context.candidates.find(({ label }) => /\btea\b/i.test(label));
         return answerWith(

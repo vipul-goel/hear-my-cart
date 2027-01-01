@@ -17,7 +17,7 @@ import type { OutcomeAnnouncement, OutcomeLine, OutcomeWords } from '../outcomes
 import type { SoloCall, SoloDialog } from '../solo/index.js';
 import type { DialogDeps } from '../types.js';
 import { estimatedSpeakingMs } from '../welcome/index.js';
-import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
+import { createConversationFlow, type ConversationParts } from './index.js';
 import {
   COFFEE,
   answerArrives,
@@ -33,6 +33,7 @@ import { TOTAL_QUESTION } from './key-sentence-support.js';
 import { BY_SEVEN, REPEATS, type Call } from './menu-repeat-support.js';
 import {
   conversationHarness,
+  partsWithoutReading,
   sendRemovalOfFirstItem,
   soloCall,
   staffedCall,
@@ -60,7 +61,8 @@ import {
  * its own or throw; or one that does nothing (`SILENT`). What the call's own solo dialog does is
  * tested in its folder. The calls are those of the conversation tests: the sample basket (two
  * packets of instant coffee; rice, bread and tea, one each), the fake facades, and a real call
- * session.
+ * session. They read nothing of the bill by themselves, so that what the call says is its own lines
+ * and those of the solo dialog.
  *
  * Shown elsewhere, with no second test here: 1 at the welcome starts the demo through the session
  * facade, once ("1 starts the solo demo through the session facade", welcome.test.ts), a call that
@@ -157,7 +159,7 @@ function withSolo(
 ): Pick<ConversationHarnessOptions, 'flow'> {
   return {
     flow: (deps) => {
-      const real = conversationParts(deps);
+      const real = partsWithoutReading(deps);
       return createConversationFlow(deps, { ...real, ...change(real, deps), solo });
     },
   };
@@ -349,7 +351,7 @@ describe('[F06] the start of a solo demo, as the solo dialog is told it', () => 
           },
         };
         const held = { ...deps, facades };
-        return createConversationFlow(held, { ...conversationParts(held), solo: solo.dialog });
+        return createConversationFlow(held, { ...partsWithoutReading(held), solo: solo.dialog });
       },
     });
     await h.settle();

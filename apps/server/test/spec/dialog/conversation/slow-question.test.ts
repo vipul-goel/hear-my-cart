@@ -25,7 +25,7 @@ import {
   type ConversationHarness,
 } from '../../../../src/voice/dialog/controller/test-support.js';
 import { WAITING_LINE_AFTER_MS } from '../../../../src/voice/dialog/controller/waiting-line.js';
-import { createCallFlow } from '../../../../src/voice/dialog/index.js';
+import { apartFromTheReading } from '../../../../src/voice/dialog/reading/in-log/test-support.js';
 import { yesNo } from '../../../../src/voice/dialog/spoken/index.js';
 import {
   createCallSession,
@@ -33,6 +33,7 @@ import {
 } from '../../../../src/voice/session/index.js';
 import { queryAnswer } from '../../../../src/voice/templates/query/index.js';
 import { relayMessages } from '../../../../src/voice/twilio/messages/index.js';
+import { BILL_READ, BILL_READ_MS, flowThatReads, type FlowThatReads } from '../reading-support.js';
 import {
   FEED_LOSS,
   TURN_MS,
@@ -84,6 +85,11 @@ import {
  * modules and event tracker, fake facades, a scripted model and a fake clock. The platform's side of
  * speech is played in the order live calls have shown, so a readback counts as heard only when the
  * platform has reported it so.
+ *
+ * The call reads its bill by itself (docs/FEATURES.md, F03): the whole of it at the link, which is
+ * heard out before a test begins, and every change of it behind everything else. What it reads is no
+ * part of the lists here. The helper that leaves it out goes by the log of the call, and fails when
+ * such a line stands between a question and its answer.
  */
 
 /* ------------------------------------------------------------------------------------------ *
@@ -158,6 +164,11 @@ interface CallOptions {
   readonly env?: Record<string, string>;
   /** True when the platform has reported no speech yet, though the call has spoken. */
   readonly silentPlatform?: boolean;
+  /**
+   * True for a shopper who has nothing read by itself once the bill was read out at the link. Only for
+   * them are the alerts told that they turn on.
+   */
+  readonly readsNothing?: boolean;
 }
 
 /** What these tests and the shared helpers use of a call. */
@@ -197,18 +208,24 @@ function send(h: CallHarness, frame: Readonly<Record<string, unknown>>): void {
  * A call as the server makes one, linked to its lane: the call flow talks to the session itself, and
  * the event tracker, not the test, says what was played.
  */
-function startCall(env: Record<string, string>): CallHarness {
+function startCall(env: Record<string, string>): {
+  readonly h: CallHarness;
+  readonly reads: FlowThatReads['reads'];
+} {
   const scheduler = createFakeScheduler(1_000_000);
   const config = configFor(env);
   const capture = createLineCapture();
   captures.push(capture);
-  const logger = createLogger({ destination: capture.destination });
   const handle = CallHandleSchema.parse('slowquestioncall');
+  const logger = createLogger({ destination: capture.destination }).child({ call: handle });
   const fakes = createFakeFacades({ clock: scheduler, call: handle, start: 'linked' });
   const parts = { config, logger, clock: scheduler, scheduler };
   const intents = createFakeIntentProvider({ ...parts, timeoutMs: config.timing.modelTimeoutMs });
+  const { flow, reads } = flowThatReads({ ...parts, call: handle, intents, facades: fakes });
   const lines: string[] = [];
+  /** How many lines there were at the last look, and how many of them it and those before it gave. */
   let seen = 0;
+  let given = 0;
   let open = true;
   const callSession = createCallSession({
     ...parts,
@@ -229,7 +246,7 @@ function startCall(env: Record<string, string>): CallHarness {
     messages: relayMessages,
     timing: config.timing,
     tracker: createEventPlaybackTracker({ clock: scheduler, logger }),
-    flow: createCallFlow({ ...parts, call: handle, intents, facades: fakes }),
+    flow,
     readAnswer: yesNo,
   });
   callSession.start();
@@ -241,9 +258,13 @@ function startCall(env: Record<string, string>): CallHarness {
     intents,
     capture,
     said: () => [...lines],
+    // Without what the call reads of its bill by itself.
     fresh() {
-      const recent = lines.slice(seen);
+      if (lines.length === seen) return [];
       seen = lines.length;
+      const { said } = apartFromTheReading(capture.records(), handle, lines);
+      const recent = said.slice(given);
+      given = said.length;
       return recent;
     },
     press(keys) {
@@ -260,13 +281,21 @@ function startCall(env: Record<string, string>): CallHarness {
       callSession.onClosed('socket');
     },
   };
-  return h;
+  return { h, reads };
 }
 
-/** A staffed call. Its opening lines were played to their end, and by default reported so. */
-async function openCall({ env = {}, silentPlatform = false }: CallOptions = {}): Promise<Call> {
+/**
+ * A staffed call. Its opening lines, the bill read out among them, were played to their end, and by
+ * default reported so.
+ */
+async function openCall({
+  env = {},
+  silentPlatform = false,
+  readsNothing = false,
+}: CallOptions = {}): Promise<Call> {
+  const { h: started, reads } = startCall(env);
   // The shared helpers ask for the whole test call and read only what `CallHarness` has.
-  const h = startCall(env) as ConversationHarness;
+  const h = started as ConversationHarness;
   await h.settle();
   h.press('2');
   await h.settle();
@@ -280,9 +309,20 @@ async function openCall({ env = {}, silentPlatform = false }: CallOptions = {}):
   });
   // The first words after the link are used only when they surely began after it, so some time passes
   // before the caller speaks. A silent platform reports nothing in it: only the clock moves.
-  if (silentPlatform) await pass(GUARD_MS);
-  else await player.playOut({ pass });
+  if (silentPlatform) await pass(BILL_READ_MS);
+  for (let waited = 0; !silentPlatform && h.said().at(-1) !== BILL_READ.at(-1); waited += 100) {
+    if (waited > BILL_READ_MS) throw new Error('The bill was not read out.');
+    if (player.unheard().length > 0) await player.playOut({ pass });
+    else await pass(100);
+  }
+  if (!silentPlatform) await player.playOut({ pass });
+  expect(h.said().slice(-BILL_READ.length), 'the bill, read out').toEqual(BILL_READ);
   expect(h.fresh().at(-1), 'the call is linked').toMatch(/^Connected\./);
+  if (readsNothing) {
+    reads('nothing');
+    await player.playOut({ pass });
+    expect(h.fresh(), 'the call says that it reads no more').toHaveLength(1);
+  }
   const model = scriptModel(h);
   model.answer(HELLO, UNSUPPORTED);
   model.answer(TOTAL, theTotal());
@@ -1037,7 +1077,7 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
       ['instant coffee', 'COF-I', false],
     ];
     for (const [item, sku, comesBack] of cases) {
-      const call = await openCall();
+      const call = await openCall({ readsNothing: true });
       const { h, model } = call;
       const limit = h.config.timing.modelTimeoutMs;
       model.answer(

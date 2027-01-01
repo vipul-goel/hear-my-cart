@@ -6,6 +6,7 @@ import {
   CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   CONNECTED,
+  SAMPLE_READ,
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
   WELCOME_CHOICES,
@@ -38,13 +39,14 @@ async function inCodeEntry(shop: Shop): Promise<Person> {
   return person;
 }
 
-/** The right code of the lane, 1, and the cashier's Accept. */
+/** The right code of the lane, 1, and the cashier's Accept. The call then reads the bill by itself. */
 async function connect(shop: Shop, cashier: Cashier, person: Person): Promise<void> {
   await person.presses(cashier.code(), laneReadback(cashier.lane));
   await person.presses('1', WAITING_FOR_CASHIER);
   expect(await cashier.acceptPair()).toEqual(APPLIED);
   await person.sees(...agent(CONNECTED));
   expect(shop.services.pairing.linkOf(person.call)).toMatchObject({ lane: cashier.lane });
+  await person.sees(...agent(...SAMPLE_READ));
   await person.presses('3', totalLine(SAMPLE_TOTAL));
 }
 

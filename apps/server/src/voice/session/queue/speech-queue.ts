@@ -30,7 +30,17 @@ import {
  * - its coalescing window, when it has a coalescing key;
  * - for an alert: caller speech, the quiet window after it, pause mode, and an interrupted
  *   outcome still waiting to be said again;
+ * - for a line of the reading of the bill (`reading`): the same but for pause mode, and a
+ *   confirmation that is pending, or a consent gate that cannot say whether one is
+ *   (`SpeechQueueDeps.confirmationWaits`). An alert that pause mode holds does not keep it back;
  * - the call not having started yet.
+ *
+ * The hold for a confirmation is what keeps the reading out of the time between a question and its
+ * yes, so it rests on nothing that the flow does. The gate is asked as the line is about to be
+ * worded, and once more when it has its words: no code of the flow runs between that and the socket.
+ * A confirmation is pending from the moment its readback is queued, before that is sent, so a line
+ * of the reading can go right before a question and never after it. A line held stays in the queue,
+ * and goes, worded anew, once the session says that the confirmation is over (`confirmationOver`).
  *
  * Utterances with one coalescing key make one announcement. A newer one replaces the one still
  * waiting when its priority is the same or higher; when the waiting one has the higher priority,
@@ -59,6 +69,7 @@ const RANK: Readonly<Record<SpeechPriority, number>> = Object.freeze({
   outcome: 1,
   answer: 2,
   alert: 3,
+  reading: 4,
 });
 
 export interface SpeechQueueDeps {
@@ -73,6 +84,19 @@ export interface SpeechQueueDeps {
   readonly coalesceMs: number;
   /** The quiet window after caller speech, in milliseconds. */
   readonly quietMs: number;
+  /**
+   * Whether the consent gate has a confirmation pending now: no line of the reading is sent while it
+   * has. Asked each time such a line could go, and one that throws counts as yes. Left out, as on a
+   * queue without a gate, nothing is pending.
+   */
+  readonly confirmationWaits?: () => boolean;
+  /**
+   * Told of the utterance that the platform refused, as far as that is known: the one that was sent
+   * last, asides and the gate's own lines left out, unless the tracker knows that it finished or was
+   * cut off. It is told whether or not the queue says the utterance again (`platformError`). A report
+   * only: one that throws is passed by.
+   */
+  readonly refused?: (id: UtteranceId) => void;
   /** Takes the latencies; one that throws is passed by. Left out, none is recorded. */
   readonly metrics?: MetricsRecorder;
 }
@@ -155,15 +179,27 @@ export interface CallSpeechQueue extends SpeechQueue {
    * interruption can still be about it.
    */
   callerInterrupted(cutOff?: (id: UtteranceId) => boolean): void;
-  /** Pause mode: alerts wait while it is on. */
+  /** Pause mode: alerts wait while it is on. The reading does not. */
   setPaused(paused: boolean): void;
+  /** What waits to be said before a line of the reading (`FlowSpeechQueue.aheadOfReading`). */
+  aheadOfReading(): boolean;
+  /**
+   * The pending confirmation was consented to or has ended: a line of the reading that waited for it
+   * may go now. It is sent no sooner than everything that the flow queues in answer to that. Asked
+   * without need it changes nothing, since the gate is asked again before such a line goes.
+   */
+  confirmationOver(): void;
   /**
    * The platform refused something. The utterance sent most recently, asides left out, is queued
-   * again, once, unless it is the gate's or the tracker knows it finished or was cut off. When it is
-   * the gate's, nothing is queued and its ID is returned, whatever the tracker says of it and however
-   * often this is asked, so that the gate can be told (`CallConsentGate.refused`). Null in every other
-   * case: nothing was sent yet, the speech is not the gate's, or the end of the call was sent or
-   * the call is over.
+   * again, once, unless it is the gate's, a line of the reading, or the tracker knows it finished or
+   * was cut off. When it is the gate's, nothing is queued and its ID is returned, whatever the tracker
+   * says of it and however often this is asked, so that the gate can be told
+   * (`CallConsentGate.refused`). Null in every other case: nothing was sent yet, the speech is not the
+   * gate's, or the end of the call was sent or the call is over.
+   *
+   * A line of the reading is not queued again, since it may say too much or too little by then:
+   * `SpeechQueueDeps.refused` is told of it, as of every other utterance that is not the gate's, and
+   * the flow words it anew.
    *
    * The copy waits behind everything of its priority that waits already, with one exception: a
    * question that the call asked back (`Utterance.asksBack`) is queued again in its old place, ahead
@@ -184,8 +220,8 @@ export interface CallSpeechQueue extends SpeechQueue {
   /** Sends a control message at once, ahead of speech still waiting. False when nothing was sent. */
   sendControl(message: OutboundRelayMessage): boolean;
   /**
-   * Sends the speech still waiting, alerts excepted and coalescing windows cut short, then the
-   * platform's `end` message. Nothing is sent after that. Idempotent.
+   * Sends the speech still waiting, alerts and lines of the reading excepted and coalescing windows
+   * cut short, then the platform's `end` message. Nothing is sent after that. Idempotent.
    */
   finish(): void;
   /** The call is over: everything waiting is dropped, every timer stops, nothing is sent. */
@@ -237,8 +273,15 @@ interface KeptOutcome {
 }
 
 function isPriority(value: unknown): value is SpeechPriority {
-  return typeof value === 'string' && (SPEECH_PRIORITIES as readonly string[]).includes(value);
+  return (
+    typeof value === 'string' &&
+    (value === 'reading' || (SPEECH_PRIORITIES as readonly string[]).includes(value))
+  );
 }
+
+/** What nobody has to hear before a call ends: it is dropped as the call is being ended. */
+const isOptional = (entry: Entry): boolean =>
+  entry.priority === 'alert' || entry.priority === 'reading';
 
 /** Throws a TypeError for anything that is not an utterance. Names no value. */
 function checkUtterance(utterance: Utterance): void {
@@ -406,15 +449,34 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   const findSent = (id: UtteranceId): SentRecord | undefined =>
     history.find((record) => record.id === id);
 
+  /** Whether a confirmation is pending, or cannot be told not to be: then nothing is read out. */
+  const confirmationWaits = (): boolean => {
+    try {
+      return deps.confirmationWaits?.() ?? false;
+    } catch {
+      return true;
+    }
+  };
+
+  /** True for a line of the reading while a confirmation is pending. */
+  const heldByGate = (entry: Entry): boolean => entry.priority === 'reading' && confirmationWaits();
+
   /** Holds that only time can lift, as the clock time they lift at; null when time cannot. */
   const eligibleAt = (entry: Entry): number | null => {
     if (finishing) return Number.NEGATIVE_INFINITY;
-    if (entry.priority !== 'alert') return entry.readyAt;
-    if (paused || kept.length > 0) return null;
+    if (!isOptional(entry)) return entry.readyAt;
+    if (kept.length > 0 || heldByGate(entry)) return null;
     return Math.max(entry.readyAt, quietFrom());
   };
 
-  type Transmitted = 'sent' | 'dropped' | 'refused';
+  /**
+   * The entry to send next, which everything behind it waits for: the first one that pause mode does
+   * not hold. It holds alerts alone, and only a line of the reading can stand behind those.
+   */
+  const nextUp = (): Entry | undefined =>
+    entries.find((entry) => finishing || !paused || entry.priority !== 'alert');
+
+  type Transmitted = 'sent' | 'dropped' | 'refused' | 'held';
 
   const transmit = (entry: Entry): Transmitted => {
     let text: unknown;
@@ -429,13 +491,18 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       return 'dropped';
     }
     if (typeof text !== 'string' || text.length === 0) {
-      log(
-        'warn',
-        { event: 'speechRenderEmpty', priority: entry.priority },
-        'speech rendered empty',
-      );
+      // A line of the reading gives no words once nothing is left to tell: that is no fault.
+      if (text !== '' || entry.priority !== 'reading') {
+        log(
+          'warn',
+          { event: 'speechRenderEmpty', priority: entry.priority },
+          'speech rendered empty',
+        );
+      }
       return 'dropped';
     }
+    // Asked once more, since wording the line has run code of the flow.
+    if (heldByGate(entry)) return 'held';
     let accepted: boolean;
     try {
       accepted = port.send(deps.outbound.text({ token: text, last: true }));
@@ -513,7 +580,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       wake = wake === null ? at : Math.min(wake, at);
     };
     if (kept.length > 0) consider(quietFrom());
-    const head = entries[0];
+    const head = nextUp();
     if (head !== undefined) consider(eligibleAt(head));
     return wake;
   };
@@ -539,18 +606,23 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     if (!canSend()) return;
     const now = clock.now();
     if (kept.length > 0 && (finishing || now >= quietFrom())) releaseKept();
-    if (finishing) entries = entries.filter((entry) => entry.priority !== 'alert');
+    if (finishing) entries = entries.filter((entry) => !isOptional(entry));
 
-    while (entries.length > 0) {
-      const head = entries[0];
-      if (head === undefined) break;
+    for (let head = nextUp(); head !== undefined; head = nextUp()) {
       const at = eligibleAt(head);
       if (at === null || at > now) break;
-      entries.shift();
-      if (transmit(head) === 'refused') {
+      const place = entries.indexOf(head);
+      entries.splice(place, 1);
+      const transmitted = transmit(head);
+      if (transmitted === 'refused') {
         // The socket is not open: nothing more can be sent, so nothing is retried.
-        entries.unshift(head);
+        entries.splice(place, 0, head);
         return;
+      }
+      if (transmitted === 'held') {
+        // It is worded anew once the confirmation is over. Everything else goes before it.
+        insertAhead(head);
+        break;
       }
       if (!canSend()) return;
     }
@@ -634,6 +706,10 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
 
     waiting: (): number => entries.length + kept.length,
 
+    aheadOfReading: (): boolean =>
+      kept.length > 0 ||
+      entries.some(({ priority }) => priority !== 'reading' && !(paused && priority === 'alert')),
+
     start(): void {
       if (started || closed) return;
       started = true;
@@ -683,14 +759,24 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       requestFlush(clock.now());
     },
 
+    confirmationOver(): void {
+      if (closed) return;
+      requestFlush(clock.now());
+    },
+
     platformError(): UtteranceId | null {
       if (closed || endSent) return null;
       const record = history.findLast((sent) => !sent.aside);
       if (record === undefined) return null;
       if (record.gate) return record.id;
-      if (record.copy || record.requeued) return null;
       const answer = answerOf(record.id);
       if (answer === 'finished' || answer === 'interrupted') return null;
+      try {
+        deps.refused?.(record.id);
+      } catch {
+        // A failing report never stops the call.
+      }
+      if (record.copy || record.requeued || record.priority === 'reading') return null;
       record.requeued = true;
       // What was queued after a question that the call asked back, a reading of the gate or an
       // answer to a key, must stay the last thing said, and not that question. So the copy of a

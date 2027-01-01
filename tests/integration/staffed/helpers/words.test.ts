@@ -295,10 +295,10 @@ describe('[T11] the sentences of Ready and End', () => {
     expect(await cashier.scan(ITEMS.bread)).toEqual(APPLIED);
     await world.pass(world.config.timing.coalesceMs);
     expect(caller.heard()).toEqual([reviewWithdrawn(124_000)]);
+    // Pressed over it: the bread is read after it, and is what 7 says from then on.
+    expect(await caller.press('7')).toEqual([noLongerReady(124_000)]);
     await caller.hearEverythingOut();
     expect(caller.heard(), 'the new total once').toEqual([]);
-    expect(await caller.press('7')).toEqual([noLongerReady(124_000)]);
-    await caller.hearOut();
     expect(await cashier.ready()).toEqual(APPLIED);
     expect(caller.heard()).toEqual([reviewTotal(124_000)]);
     await caller.hearOut();

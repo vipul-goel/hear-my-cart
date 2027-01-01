@@ -183,15 +183,15 @@ describe('[F08] a question that is over before the wait is', () => {
     const conversation = await soloCall(SLOW_MS);
     await say(conversation, QUESTION);
     await wait(conversation, 1_000);
-    const { call, app } = conversation;
+    const { call, app, everyLine } = conversation;
     call.hangUp();
     await call.closed;
     await vi.waitFor(() => {
       expect(linesWith(app.capture, 'the conversation ended')).toBe(1);
     });
-    const before = call.utterances().length;
+    const before = everyLine().length;
     await app.scheduler.advanceByAsync(10_000);
-    expect(call.utterances()).toHaveLength(before);
+    expect(everyLine()).toHaveLength(before);
     // The server's own log agrees: it has one line for each text that was sent.
     expect(linesWith(app.capture, 'speech was sent')).toBe(before);
   });

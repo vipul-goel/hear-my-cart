@@ -27,7 +27,7 @@ import {
   createLogger,
   type LineCapture,
 } from '../../../../src/logging/index.js';
-import { createCallFlow } from '../../../../src/voice/dialog/index.js';
+import { linesOfTheReading } from '../../../../src/voice/dialog/reading/in-log/test-support.js';
 import { yesNo } from '../../../../src/voice/dialog/spoken/index.js';
 import {
   createCallSession,
@@ -38,6 +38,7 @@ import {
   type ScriptedPlaybackTracker,
 } from '../../../../src/voice/session/index.js';
 import { relayMessages } from '../../../../src/voice/twilio/messages/index.js';
+import { BILL_READ, BILL_READ_MS, flowThatReads, type FlowThatReads } from '../reading-support.js';
 
 /*
  * Whole calls for the tests of a spoken yes and no: the real call flow, call session, consent gate
@@ -49,6 +50,10 @@ import { relayMessages } from '../../../../src/voice/twilio/messages/index.js';
  * The platform's side of speech is played on every call in the order that live calls have shown.
  * Whether a line then counts as finished is up to the call's playback tracker: `event` judges it from
  * those events, `scripted` is told by the test at the same moment, and `fail-closed` never knows.
+ *
+ * Every call reads its bill by itself, as a call does with nothing set (docs/FEATURES.md, F03). After
+ * each test the log of each call is looked through: no line of that stood between a question and its
+ * yes.
  */
 
 export type Kind = 'draft' | 'withdrawal';
@@ -61,6 +66,11 @@ export interface Setting {
   readonly tracker: Tracker;
   /** How long the model may take, when it is not what a server has with nothing set. */
   readonly modelTimeoutMs?: number;
+  /**
+   * True for a shopper who has nothing read by itself once the bill was read out at the link. Only for
+   * them are the alerts told that they turn on: while every item is read, an alert adds nothing.
+   */
+  readonly readsNothing?: boolean;
 }
 
 /** Every question, on both kinds of call, with every tracker that can tell when a line has ended. */
@@ -213,12 +223,18 @@ function configuration(modelTimeoutMs?: number): AppConfig {
   return loaded.config;
 }
 
-const captures: LineCapture[] = [];
+/** The handle of every call here: each has a log of its own. */
+const HANDLE = CallHandleSchema.parse('spokenanswercall');
+/** The log of each call of the running test, with the lines that the call has said. */
+const captures: { readonly capture: LineCapture; readonly lines: readonly string[] }[] = [];
 
 afterEach(() => {
-  for (const capture of captures.splice(0)) {
+  for (const { capture, lines } of captures.splice(0)) {
     const logged = capture.textWithoutLoggerNumbers();
     expect(KEYPAD_CHARACTER.test(logged), 'a log line holds a keypad character').toBe(false);
+    // It throws when the bill was read between a question and its yes.
+    const inTheLog = linesOfTheReading(capture.records(), HANDLE);
+    expect(inTheLog.length, 'the log has every line that was said').toBe(lines.length);
   }
 });
 
@@ -236,6 +252,7 @@ export class WholeCall {
    */
   sentenceMs = Number.POSITIVE_INFINITY;
   readonly #replies = new Map<string, (context: IntentContext) => FakeIntentStep>();
+  readonly #flow: FlowThatReads;
   readonly #lines: string[] = [];
   readonly #sentAt: number[] = [];
   readonly #scripted: ScriptedPlaybackTracker | null;
@@ -247,14 +264,15 @@ export class WholeCall {
   #errorAfter: 'dtmf' | 'interrupt' | null = null;
 
   constructor(tracker: Tracker, mode: Mode, modelTimeoutMs?: number) {
-    captures.push(this.capture);
+    captures.push({ capture: this.capture, lines: this.#lines });
     const { scheduler } = this;
     const config = configuration(modelTimeoutMs);
-    const logger = createLogger({ level: 'trace', destination: this.capture.destination });
-    const handle = CallHandleSchema.parse('spokenanswercall');
+    const logger = createLogger({ level: 'trace', destination: this.capture.destination }).child({
+      call: HANDLE,
+    });
     this.fakes = createFakeFacades({
       clock: scheduler,
-      call: handle,
+      call: HANDLE,
       start: mode === 'staffed' ? 'linked' : 'unpaired',
     });
     const parts = { config, logger, clock: scheduler, scheduler };
@@ -266,6 +284,7 @@ export class WholeCall {
         return (this.#replies.get(lookup(context.utterance)) ?? (() => UNSUPPORTED))(context);
       },
     });
+    this.#flow = flowThatReads({ ...parts, call: HANDLE, intents, facades: this.fakes });
     this.#scripted = tracker === 'scripted' ? createScriptedPlaybackTracker() : null;
     let open = true;
     const lines = this.#lines;
@@ -273,7 +292,7 @@ export class WholeCall {
     this.session = createCallSession({
       ...parts,
       // Built at run time: a well-formed identifier, never a real one.
-      call: { handle, callSid: CallSidSchema.parse('CA' + 'e'.repeat(32)) },
+      call: { handle: HANDLE, callSid: CallSidSchema.parse('CA' + 'e'.repeat(32)) },
       port: {
         get open() {
           return open;
@@ -296,7 +315,7 @@ export class WholeCall {
         (tracker === 'event'
           ? createEventPlaybackTracker({ clock: scheduler, logger })
           : createFailClosedPlaybackTracker()),
-      flow: createCallFlow({ ...parts, call: handle, intents, facades: this.fakes }),
+      flow: this.#flow.flow,
       readAnswer: yesNo,
     });
     this.player = createSpeechPlayer({
@@ -334,11 +353,24 @@ export class WholeCall {
     this.#replies.set(lookup(words), typeof step === 'function' ? step : () => step);
   }
 
+  /** Nothing of the bill is read by itself from now on. The call says so, and that is heard. */
+  async readsNoMore(): Promise<void> {
+    this.#flow.reads('nothing');
+    await this.hearOut();
+  }
+
   /** What was said since the last look. */
   heard(): string[] {
     const fresh = this.#lines.slice(this.#seen);
     this.#seen = this.#lines.length;
     return fresh;
+  }
+
+  /** The same, without what the call read of its bill by itself. */
+  heardBesideTheBill(): string[] {
+    const from = this.#seen;
+    const read = linesOfTheReading(this.capture.records(), HANDLE);
+    return this.heard().filter((_, index) => read[from + index] !== true);
   }
 
   /** Every line of the call, oldest first. */
@@ -498,14 +530,16 @@ export class QuestionCall extends WholeCall {
   readonly mode: Mode;
   /** Whether the call has the default tracker, which never says that a line has finished. */
   readonly knowsNoEnd: boolean;
+  readonly #readsNothing: boolean;
   #sentBefore = 0;
   #withdrawnBefore = 0;
 
-  constructor({ kind, mode, tracker, modelTimeoutMs }: Setting) {
+  constructor({ kind, mode, tracker, modelTimeoutMs, readsNothing = false }: Setting) {
     super(tracker, mode, modelTimeoutMs);
     this.kind = kind;
     this.mode = mode;
     this.knowsNoEnd = tracker === 'fail-closed';
+    this.#readsNothing = readsNothing;
     this.reply(ASK_FOR_ONE, coffeeToOne);
     this.reply(TOTAL_QUESTION, answerWith({ kind: 'query', field: 'total' }));
     this.reply(STATUS_QUESTION, answerWith({ kind: 'query', field: 'status' }));
@@ -526,14 +560,32 @@ export class QuestionCall extends WholeCall {
     return questionWithKeys(this.kind);
   }
 
-  /** The call has its bill, and the lines that say so were heard. */
+  /**
+   * The call has its bill, and what it says of it by itself was heard: that it has one, each item and
+   * the total. Nothing more is said until something happens.
+   */
   async linked(): Promise<void> {
     this.session.start();
     await this.pass(0);
     // The demo starts here with 1. A linked call goes on to its bill with 2.
     await this.press(this.mode === 'solo' ? '1' : '2');
-    await this.hearOut();
+    await this.#hearBillOut();
     await this.pass(3_000);
+    if (!this.#readsNothing) return;
+    await this.readsNoMore();
+    await this.pass(3_000);
+  }
+
+  /** The bill is read out to its total, and every line is played to its end as it comes. */
+  async #hearBillOut(): Promise<void> {
+    const until = this.now() + BILL_READ_MS;
+    while (this.lines().at(-1) !== BILL_READ.at(-1)) {
+      if (this.now() > until) throw new Error('The bill was not read out.');
+      if (this.player.unheard().length > 0) await this.hearOut();
+      else await this.pass(100);
+    }
+    await this.hearOut();
+    expect(this.lines().slice(-BILL_READ.length), 'the bill, read out').toEqual(BILL_READ);
   }
 
   /** The question was sent, and nothing of it has been played. */

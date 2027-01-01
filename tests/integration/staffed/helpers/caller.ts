@@ -4,6 +4,10 @@ import type { LineCapture } from '@hear-my-cart/server/logging';
 import type { ScriptedPlaybackTracker } from '@hear-my-cart/server/voice/session';
 
 import {
+  apartFromTheReading,
+  type SaidApart,
+} from '../../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
+import {
   HandshakeRefusedError,
   createMockRelayCaller,
   relayFrame,
@@ -21,6 +25,10 @@ import { CONNECTED } from './words.js';
  * A shopper on the phone: the signed webhook of an incoming call, the signed relay socket, keys and
  * speech, and the lines the call says. A line finishes playing only when the test has the caller
  * hear it out, so nothing is ever confirmed because time happened to pass.
+ *
+ * A linked call reads its bill by itself, as the bill grows and changes (docs/FEATURES.md, F03). The
+ * caller hears those lines as any other, and they take their time to play, but they are given apart
+ * from what the call says to the caller, by the log of the call.
  */
 
 /** What a caller needs of the world it dials. `World` provides it. */
@@ -108,7 +116,10 @@ export class Caller {
   readonly #cutOff = new Set<string>();
   readonly #spoken: string[] = [];
   readonly #keys: string[] = [];
+  /** The lines of the call so far, what it read of its bill by itself apart from the others. */
+  #lines: SaidApart = { said: [], read: [] };
   #observed = 0;
+  #observedRead = 0;
   /** How many lines the call had said when the caller last said something. */
   #linesAtSpeech = 0;
   /** When the caller last heard that the call has a bill: the link or the start of a demo, or later. */
@@ -169,22 +180,52 @@ export class Caller {
 
   /* What the caller hears */
 
-  /** Every line since this was last asked. The end of the test fails on a line never asked for. */
+  /**
+   * Every line since this was last asked, but for what the call read of its bill by itself. The end of
+   * the test fails on a line never asked for.
+   */
   heard(): string[] {
-    const lines = this.relay.utterances().slice(this.#observed);
-    this.#observed += lines.length;
+    const { said } = this.#apart();
+    const lines = said.slice(this.#observed);
+    this.#observed = said.length;
     if (lines.some(opensABill)) this.#billAt = this.#host.now();
     return lines;
   }
 
-  /** Every line the call has said. It observes none of them. */
+  /**
+   * What the call has read of its bill by itself since this was last asked, by the log of the call. A
+   * line that is not asked for here fails nothing: most tests are about something else. That none of
+   * them stood between a question and its yes is seen each time that lines are asked for, and at the
+   * end of the test.
+   */
+  read(): string[] {
+    const { read } = this.#apart();
+    const lines = read.slice(this.#observedRead);
+    this.#observedRead = read.length;
+    return lines;
+  }
+
+  #apart(): SaidApart {
+    const lines = this.relay.utterances();
+    if (lines.length !== this.#lines.said.length + this.#lines.read.length) {
+      this.#lines = apartFromTheReading(this.#host.capture.records(), this.handle, lines);
+    }
+    return this.#lines;
+  }
+
+  /** Every line the call has said, also what it read of its bill by itself. It observes none. */
   lines(): readonly string[] {
     return this.relay.utterances();
   }
 
-  /** The lines no `heard`, `press` or `say` has given yet. */
+  /** Every line the call has said, but for what it read of its bill by itself. It observes none. */
+  said(): readonly string[] {
+    return this.#apart().said;
+  }
+
+  /** The lines that `heard`, `press` or `say` would give now. */
   unobserved(): readonly string[] {
-    return this.relay.utterances().slice(this.#observed);
+    return this.#apart().said.slice(this.#observed);
   }
 
   /**

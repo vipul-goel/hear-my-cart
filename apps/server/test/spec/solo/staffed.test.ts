@@ -195,38 +195,37 @@ interface Target {
  * What a cashier may do and the simulated one may not, on a basket with the sample and a request. It
  * scans the items of its own list and no other: filter coffee is not one of them.
  */
-const NOT_FOR_IT: readonly (readonly [string, (target: Target) => CashierAction])[] =
+const NOT_FOR_IT: readonly (readonly [string, (target: Target) => CashierAction])[] = [
+  ['Decline', ({ request }) => onCard('Decline', request)],
+  ['Discuss', ({ request }) => onCard('Discuss', request)],
+  ['End', ({ generation }) => ({ type: 'End', generation, state: 'SCANNING' })],
+  ['Reset', ({ generation }) => ({ type: 'Reset', generation })],
   [
-    ['Decline', ({ request }) => onCard('Decline', request)],
-    ['Discuss', ({ request }) => onCard('Discuss', request)],
-    ['End', ({ generation }) => ({ type: 'End', generation, state: 'SCANNING' })],
-    ['Reset', ({ generation }) => ({ type: 'Reset', generation })],
-    [
-      'SetQuantity',
-      ({ generation, line }) => ({
-        type: 'SetQuantity',
-        generation,
-        lineId: line(TEA).lineId,
-        expectedLineVersion: line(TEA).version,
-        absoluteQuantity: 2,
-      }),
-    ],
-    [
-      'Scan of an item that is not on its list',
-      ({ generation }) => ({ type: 'Scan', generation, sku: 'COF-F' }),
-    ],
-    [
-      'ApplyRiceOffer',
-      ({ generation, line }) => ({
-        type: 'ApplyRiceOffer',
-        generation,
-        lineId: line(RICE).lineId,
-        expectedLineVersion: line(RICE).version,
-      }),
-    ],
-    ['IssueCode', ({ generation }) => ({ type: 'IssueCode', generation })],
-    ['AcceptPair', ({ generation, offerId }) => ({ type: 'AcceptPair', generation, offerId })],
-  ];
+    'SetQuantity',
+    ({ generation, line }) => ({
+      type: 'SetQuantity',
+      generation,
+      lineId: line(TEA).lineId,
+      expectedLineVersion: line(TEA).version,
+      absoluteQuantity: 2,
+    }),
+  ],
+  [
+    'Scan of an item that is not on its list',
+    ({ generation }) => ({ type: 'Scan', generation, sku: 'COF-F' }),
+  ],
+  [
+    'ApplyRiceOffer',
+    ({ generation, line }) => ({
+      type: 'ApplyRiceOffer',
+      generation,
+      lineId: line(RICE).lineId,
+      expectedLineVersion: line(RICE).version,
+    }),
+  ],
+  ['IssueCode', ({ generation }) => ({ type: 'IssueCode', generation })],
+  ['AcceptPair', ({ generation, offerId }) => ({ type: 'AcceptPair', generation, offerId })],
+];
 
 describe('[T02] what the simulated cashier may not do on its own basket', () => {
   it.each(NOT_FOR_IT)(

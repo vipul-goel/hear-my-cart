@@ -24,6 +24,7 @@ import type {
   ReadAgainReason,
 } from '../session/types.js';
 import type { DtmfKey } from '../twilio/types.js';
+import type { ReadingDialog } from './reading/types.js';
 import type { WelcomeChoice } from './spoken/types.js';
 
 /*
@@ -533,7 +534,10 @@ export interface AlertSettings {
   readonly watchedLineId: LineId | null;
 }
 
-/** Opt-in alerts and one watched line. Alerts are neutral and spoken at the lowest priority. */
+/**
+ * Opt-in alerts and one watched line. Alerts are neutral, and only the reading of the bill is spoken
+ * after them. While that reads every item and every change, they have nothing of their own to say.
+ */
 export interface AlertsDialog {
   /** Starts following the call's basket: called when the call can hear about one. */
   start(session: FlowSession): void;
@@ -611,7 +615,11 @@ export interface WelcomeDialog {
 export type CreateResolver = (deps: DialogDeps) => Resolver;
 export type CreateDraftDialog = (deps: DialogDeps) => DraftDialog;
 export type CreateGuidedMenu = (deps: DialogDeps) => GuidedMenu;
-export type CreateAlertsDialog = (deps: DialogDeps) => AlertsDialog;
+/** `reading` is the call's reading of the bill, for how much it reads. Without it, nothing is read. */
+export type CreateAlertsDialog = (
+  deps: DialogDeps,
+  reading?: Pick<ReadingDialog, 'readsItems' | 'onLevel'>,
+) => AlertsDialog;
 export type CreateHelpDialog = (deps: DialogDeps) => HelpDialog;
 export type CreatePauseDialog = (deps: DialogDeps) => PauseDialog;
 export type CreateWelcomeDialog = (deps: DialogDeps) => WelcomeDialog;

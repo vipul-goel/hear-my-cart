@@ -52,6 +52,8 @@ export interface TimingConfig {
   readonly codeEntryIdleMs: number;
   readonly alertQuietMs: number;
   readonly coalesceMs: number;
+  /** How long nothing is scanned or changed before the reading of the bill says the total. */
+  readonly billTotalPauseMs: number;
   readonly heartbeatMs: number;
   readonly staleAfterMs: number;
   readonly sessionIdleMs: number;
@@ -182,6 +184,7 @@ function toAppConfig(env: Env, options: LoadConfigOptions): AppConfig {
       codeEntryIdleMs: env.CODE_ENTRY_IDLE_MS,
       alertQuietMs: env.ALERT_QUIET_MS,
       coalesceMs: env.COALESCE_MS,
+      billTotalPauseMs: env.BILL_TOTAL_PAUSE_MS,
       heartbeatMs: env.HEARTBEAT_MS,
       staleAfterMs: env.STALE_AFTER_MS,
       sessionIdleMs: env.SESSION_IDLE_MS,

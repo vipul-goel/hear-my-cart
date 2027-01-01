@@ -18,10 +18,7 @@ interface SampleLine {
   readonly quantity: number;
 }
 const { sampleLines } = JSON.parse(
-  readFileSync(
-    fileURLToPath(new URL('../../../../fixtures/basket.json', import.meta.url)),
-    'utf8',
-  ),
+  readFileSync(fileURLToPath(new URL('../../../../fixtures/basket.json', import.meta.url)), 'utf8'),
 ) as { readonly sampleLines: readonly SampleLine[] };
 
 describe('[F06] the list of the simulated cashier', () => {
@@ -43,9 +40,9 @@ describe('[F06] the list of the simulated cashier', () => {
       expect(await authority.act(authority.capability, scan)).toEqual({ outcome: 'applied' });
     }
     const basket = register.snapshot()?.basket;
-    expect(
-      basket?.lines.map(({ sku, variant, quantity }) => ({ sku, variant, quantity })),
-    ).toEqual(sampleLines);
+    expect(basket?.lines.map(({ sku, variant, quantity }) => ({ sku, variant, quantity }))).toEqual(
+      sampleLines,
+    );
     expect(basket?.totalPaise).toBe(114_000);
   });
 });

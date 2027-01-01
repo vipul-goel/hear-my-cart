@@ -5,8 +5,8 @@ import { reviewTotal, reviewTotalPaused } from '../../staffed/helpers/words.js';
 import type { World } from '../../staffed/helpers/world.js';
 
 /*
- * The closing quiet of a demo: after the review total and its repeat offer come about ten seconds
- * of quiet (`SOLO_END_QUIET_MS`), and the call ends.
+ * The closing quiet of a demo: after the review total and the offer to read every item come about
+ * ten seconds of quiet (`SOLO_END_QUIET_MS`), and the call ends.
  *
  * The quiet counts from when the total and the offer have been spoken. The platform does not say
  * when speech ends, so the server goes by an estimate, which these tests neither know nor import.
@@ -40,8 +40,8 @@ export function latestEndMs(world: World, line: string): number {
 }
 
 /**
- * Presses 8 or 7 and gives the one line said for it: the review total with its repeat offer, which
- * names the key only while speech is paused.
+ * Presses 8 or 7 and gives the one line said for it: the review total, which ends with the offer to
+ * read every item, or, while speech is paused, with the key that says it again.
  */
 export async function pressForReview(
   caller: Caller,

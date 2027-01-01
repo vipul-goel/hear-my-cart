@@ -18,6 +18,7 @@ import {
   expectOutcomeOnce,
   expectUntouched,
   expired,
+  hearUntilSilent,
   markLane,
   openTwoLanes,
   plainAnswer,
@@ -85,23 +86,21 @@ async function send(world: World, party: Party, request: SpokenRequest): Promise
   return card;
 }
 
-/** What is playing is heard out, and nothing follows it. */
+/** What is playing is heard out, and nothing follows it but what is read of the bill. */
 async function expectSilence(world: World, { caller }: Party): Promise<void> {
-  const { coalesceMs, alertQuietMs } = world.config.timing;
-  await caller.hearOut();
-  await world.pass(coalesceMs + alertQuietMs);
+  await hearUntilSilent(world, caller);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
 }
 
 const REQUEST_OPEN: CommandResult = { outcome: 'rejected', reason: 'requestOpen' };
 
-/* The review total as the call says it, each total written out by hand. */
+/* The review total as the call says it, each count and total written out by hand. */
 const REVIEW_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
+  'Your basket is marked ready for checkout. Four different items are on your bill, five units in all. Your current total is one thousand one hundred forty rupees. Shall I read every item?';
 const REVIEW_900 =
-  'Your basket is marked ready for checkout. Your current total is nine hundred rupees. Say repeat to hear it again.';
+  'Your basket is marked ready for checkout. Four different items are on your bill, one of each. Your current total is nine hundred rupees. Shall I read every item?';
 const REVIEW_1240 =
-  'Your basket is marked ready for checkout. Your current total is one thousand two hundred forty rupees. Say repeat to hear it again.';
+  'Your basket is marked ready for checkout. Four different items are on your bill, six units in all. Your current total is one thousand two hundred forty rupees. Shall I read every item?';
 
 describe('[T11] Ready while a request is open', () => {
   it('[T11] Ready is refused while a request is open and its reason is told once; once the request has closed, Ready works and the review total is the total of the bill, and 7 says it again [EC-READY-01, EC-READY-02, EC-READY-04]', async () => {
@@ -236,9 +235,9 @@ describe('[T11] an edit after Ready', () => {
     expect(caller.heard()).toEqual([
       'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand two hundred forty rupees.',
     ]);
-    await expectSilence(world, a);
+    // Pressed over it: the bread is read after it, and is what 7 says from then on.
     expect(await caller.press('7')).toEqual([
-      'Your basket is no longer marked ready. Your current total is one thousand two hundred forty rupees. Say repeat to hear it again.',
+      'Your basket is no longer marked ready. Your current total is one thousand two hundred forty rupees. Shall I read every item?',
     ]);
     await expectSilence(world, a);
 

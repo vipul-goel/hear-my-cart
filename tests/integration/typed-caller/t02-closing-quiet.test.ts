@@ -12,6 +12,7 @@ import {
 import { expectClosingWords } from '../solo/helpers/quiet.js';
 import {
   ASK_ANOTHER,
+  DEMO_READ,
   KEPT_OPEN,
   RECEIVED,
   REVIEW_TOTAL_WAITS,
@@ -66,8 +67,13 @@ const QUIET_MS = 10_000;
 const REVIEW_BY_ITSELF_MS = 5_000;
 /** Longer than any quiet, and than the estimate of everything said before it. */
 const LONG_MS = 120_000;
-/** By then every item of a demo is scanned, also when no line was reported and all go by estimate. */
-const SCANNED_BY_MS = 60_000;
+/**
+ * By then every item of a demo is scanned and read out, with the total, also when no line was
+ * reported and all go by estimate.
+ */
+const SCANNED_BY_MS = 120_000;
+/** How often a demo is looked at while its items are scanned. */
+const LOOK_MS = 250;
 /** How long after a question to say yes or no to the call asks for an answer. */
 const ASKED_AGAIN_AFTER_MS = 5_000;
 
@@ -298,8 +304,20 @@ describe('[T02] [F06] the closing quiet when a line is reported late or never', 
     if (reports) await report(WELCOME);
     await press('1', SOLO_STARTED);
     if (reports) await report(SOLO_STARTED);
-    // The items are scanned once both lines are over, by their reports or by the estimate.
-    await wait(SCANNED_BY_MS);
+    // The items are scanned one by one, each once the lines before it are over, by their reports or
+    // by the estimate. Each is read by itself, and then the total.
+    const read: string[] = [];
+    for (const began = now(); read.length < DEMO_READ.length && now() < began + SCANNED_BY_MS;) {
+      await wait(LOOK_MS);
+      for (const line of client.fresh()) {
+        estimate.sent(line, now());
+        read.push(line);
+        if (reports) await report(line);
+      }
+    }
+    expect(read, 'what is read by itself').toEqual(DEMO_READ);
+    // By then the total is over as well, and nothing more comes.
+    await wait(LONG_MS);
     hears();
     return { estimate, now, wait, press, report, expectEndAt };
   }
@@ -375,8 +393,9 @@ describe('[T02] [F06] the closing quiet of a solo demo on a phone call', () => {
       hears(caller.lines(), WELCOME);
       await world.pass(1_000);
       hears(await caller.press('1'), SOLO_STARTED);
-      // The items are scanned while the caller is quiet.
+      // The items are scanned while the caller is quiet, and read by themselves, with the total.
       await world.pass(SCANNED_BY_MS);
+      expect(caller.read()).toEqual(DEMO_READ);
       expect(caller.heard(), 'nothing more by itself').toEqual([]);
       // The keys come sooner than any voice could say the lines before them.
       for (const [key, line] of [

@@ -17,10 +17,15 @@ import { ANSWER_KEYS, draftReadback } from '../../templates/readback/index.js';
 import { draftRefusalText, statusSentence } from '../draft/spoken.js';
 import { refusalText } from '../resolve/spoken.js';
 import type { Resolution, Resolver } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS, WAITING_HELP } from './key-lines-support.js';
 import { breadAlert, repeatAlertsOn } from './menu-repeat-support.js';
-import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from './test-support.js';
+import {
+  partsWithoutReading,
+  sendRemovalOfFirstItem,
+  staffedCall,
+  type ConversationHarness,
+} from './test-support.js';
 
 /*
  * An earlier answer said again by a spoken repeat, in answer to words that the call did not report
@@ -263,7 +268,7 @@ async function callWithGateAccess(): Promise<GateCall> {
   const resolver = testResolver();
   const h = await staffedCall({
     flow: (deps) =>
-      gateReadAs(createConversationFlow(deps, { ...conversationParts(deps), resolver }), access),
+      gateReadAs(createConversationFlow(deps, { ...partsWithoutReading(deps), resolver }), access),
   });
   return { h, resolver, access };
 }

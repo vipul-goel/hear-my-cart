@@ -8,6 +8,7 @@ import {
   expectEveryQuestionAnswered,
   expectFramesInOrder,
   expectNoAccidentalStaleness,
+  expectNoReadingInAQuestion,
   expectRegistersApart,
 } from '../../staffed/helpers/checks.js';
 import { World, startWorld, takeWorlds } from '../../staffed/helpers/world.js';
@@ -48,8 +49,9 @@ export async function openShop(
   });
   const { voice, services, registerOrigin } = app;
   const trackers = () => (byEvents ? null : voice.trackers());
+  const close = () => app.close();
   const world = new World(
-    { ...voice, trackers, services, registerOrigin, tap: null, close: () => app.close() },
+    { ...voice, trackers, services, registerOrigin, tap: null, reading: null, close },
     {},
     0,
   );
@@ -96,6 +98,7 @@ async function endShop(
   await world.close();
   if (failed) return;
   expectEveryLineObserved(world);
+  expectNoReadingInAQuestion(world);
   expectFramesInOrder(world);
   expectNoAccidentalStaleness(world);
   expectEveryQuestionAnswered(world);

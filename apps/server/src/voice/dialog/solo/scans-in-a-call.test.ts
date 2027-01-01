@@ -361,8 +361,7 @@ describe('[T02][F06] a caller who is finished before the last scan', () => {
     const [first, answer = ''] = d.h.fresh();
     expect(first).toBe(SCANS_FIRST);
     expect(answer, 'the total of what is on the bill so far').toContain('Your current total is');
-    const over =
-      START_MS + 1_200 + estimatedSpeakingMs(SCANS_FIRST) + estimatedSpeakingMs(answer);
+    const over = START_MS + 1_200 + estimatedSpeakingMs(SCANS_FIRST) + estimatedSpeakingMs(answer);
     await d.to(over - 1);
     expect(d.count(), 'while the answer is said').toBe(2);
     await d.to(over + 5_000);

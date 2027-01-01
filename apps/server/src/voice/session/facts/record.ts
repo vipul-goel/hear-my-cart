@@ -3,7 +3,14 @@ import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 import type { BasketFacts, BasketNotice, BasketView, Question } from '../../../services/facade.js';
 import type { Utterance, UtteranceId } from '../types.js';
 import { statedFrom } from './stated.js';
-import { judged, questionsOwed, withStatement, type Statement } from './told.js';
+import {
+  heardUpTo,
+  judged,
+  questionsOwed,
+  withStatement,
+  withTold,
+  type Statement,
+} from './told.js';
 import type { CreateSpokenFacts, FactsSession, SaidLine } from './types.js';
 
 /*
@@ -16,9 +23,20 @@ import type { CreateSpokenFacts, FactsSession, SaidLine } from './types.js';
  * solo demo, whose source is always live (EC-FRESH-12).
  *
  * The correction (EC-FRESH-07). A value that turned out stale as it was said is corrected; a routine
- * change is not told, as the caller chose the alerts they hear (docs/FEATURES.md, F03). So a fact is
- * watched only while the line that told it may still be playing. `told.ts` says which facts a line
- * tells, and when the bill makes one false.
+ * change is not told here: the reading of the bill tells it, or an alert that the caller turned on
+ * (docs/FEATURES.md, F03). So a fact is watched only while the line that told it may still be playing.
+ * `told.ts` says which facts a line tells, and when the bill makes one false.
+ *
+ * A line of the reading of the bill (`dialog/reading`) is never corrected: the reading itself tells
+ * what has changed since, and a correction would tell the same write twice. What such a line tells
+ * counts as told all the same, so it is not corrected in an earlier line either.
+ *
+ * A line that was reported as finished (what `said` gives back is called) is corrected no more,
+ * whatever its estimated end, and neither is any line before it: what changes from then on is no
+ * value that was stale as it was said. What was found to be false before the report is corrected all
+ * the same, and so is what is kept while no fact can be given (below).
+ *
+ * How a correction is made:
  * - What: the answers to the questions whose facts turned false, worded as they are sent. A fact
  *   that any line has told since is left out, and with none left the correction is taken back.
  * - When: a little after the last of several quick changes (`SETTLE_MS`), and not before the last
@@ -48,13 +66,14 @@ import type { CreateSpokenFacts, FactsSession, SaidLine } from './types.js';
  * off than one told the amount again.
  *
  * How long a line may still be playing is worked out from the estimated length of each line (`time`),
- * which errs long. What this cannot see:
+ * which errs long. What this cannot see, but for a line that is reported as finished:
  * - lines that are never told here, as the gate's readback and the session's own notice: a line said
  *   after one ends later than is thought, and a change in that last part is missed;
  * - the same for an answer said for no key and no words, as the review total after Ready is, while
  *   another line was playing, and for the answer after it, when that is to words that came before it.
  *   An edit after Ready has a line with the new total, or, for a request that is applied, an outcome
- *   right after it, which gives the total if the bill still can as it is sent;
+ *   right after it, which gives the total if the bill still can as it is sent. A line of the reading
+ *   that such an answer follows is not counted before it: the reading tells what changed since;
  * - that a line was cut, or never heard: what it told is watched to its estimated end, and a line
  *   that counts as said after it starts there, so a correction may follow a value that was not heard.
  */
@@ -123,6 +142,10 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
 
   /** What the call has told and may still be saying, in the order it was said. */
   let statements: readonly Statement[] = [];
+  /** How many lines were told: the place of the last one among them. */
+  let lines = 0;
+  /** The place of the last line that was reported as finished; zero when none was. */
+  let heard = 0;
   /** True from the moment no fact can be given until one can be again. */
   let withheld = false;
   let pending: Pending | null = null;
@@ -175,7 +198,7 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
     withheld = false;
     // A lower revision is another basket's, which says nothing about what was told of this one.
     const sameBasket = kept.every(({ revision }) => revision <= view.revision);
-    statements = sameBasket ? judged(kept, view).filter(watched) : [];
+    statements = sameBasket ? heardUpTo(judged(kept, view).filter(watched), heard) : [];
     const correct = statements.some(({ owed }) => owed);
     if (!correct) takeBack();
     return correct;
@@ -316,7 +339,8 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
         );
     const start = Math.max(ahead, at);
     if (asked) lastAnswerAt = at;
-    else unasked = [...unasked, { at, length }];
+    // The caller's words cut the reading off, and none of it is sent while they are worked out.
+    else if (priority !== 'reading') unasked = [...unasked, { at, length }];
     playingUntil = start + length;
     if (own) nextFrom = playingUntil;
     else if (start < nextFrom) {
@@ -334,15 +358,26 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
     if (!view.available) return;
     ({ mode } = view);
     for (const question of line.states) {
-      statements = withStatement(statements, view, question, playingUntil);
+      statements =
+        line.priority === 'reading'
+          ? withTold(statements, view, question, lines)
+          : withStatement(statements, view, question, { nth: lines, until: playingUntil });
     }
     if (look(view) && pending === null) arrange();
   };
 
-  const hear = (line: SaidLine): void => {
+  const hear = (line: SaidLine): (() => void) => {
+    lines += 1;
+    const nth = lines;
     time(line);
     note(line);
     waitAgain();
+    return () => {
+      if (stopped) return;
+      heard = Math.max(heard, nth);
+      // What is kept for the facts to return is compared with them first, once (`look`).
+      if (!withheld) statements = heardUpTo(statements, heard);
+    };
   };
 
   return Object.freeze({
@@ -357,12 +392,7 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
         compare(notice);
       }, undefined);
     },
-    said: (line: SaidLine) => {
-      if (stopped) return;
-      guarded(() => {
-        hear(line);
-      }, undefined);
-    },
+    said: (line: SaidLine) => (stopped ? undefined : guarded(() => hear(line), undefined)),
     stop: () => {
       guarded(() => {
         stopped = true;

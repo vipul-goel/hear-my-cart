@@ -19,6 +19,7 @@ import {
   expectFramesInOrder,
   expectNoAccidentalStaleness,
   expectNoProductTextBeforeLink,
+  expectNoReadingInAQuestion,
   expectRegistersApart,
   laneReadback,
   openTwoLanes,
@@ -58,6 +59,23 @@ describe('[T01] the end checks of a staffed test fail when they should', () => {
     await world.settle();
     expect(a.cashier.card().itemName).toBe(a.caller.number);
     await expect(endStaffedTest()).rejects.toThrow(/names of callers on the register/);
+  });
+});
+
+describe('[T06][F03] the end check of what a call reads by itself fails when it should', () => {
+  it('[T06][F03] a line of the reading between a question and its yes fails the end; one before the question or after the yes does not', async () => {
+    const { world, a } = await openTwoLanes();
+    // By hand: what the log of the call holds when lines are sent in this order.
+    const sent = (entry: Readonly<Record<string, unknown>>): void => {
+      const line = { level: 30, time: 1, msg: 'by hand', call: a.caller.handle, ...entry };
+      world.capture.destination.write(`${JSON.stringify(line)}\n`);
+    };
+    const reading = { event: 'speechSent', priority: 'reading', gate: false };
+    const question = { event: 'speechSent', priority: 'answer', gate: true };
+    for (const entry of [reading, question, { event: 'consentGiven' }, reading]) sent(entry);
+    expectNoReadingInAQuestion(world);
+    for (const entry of [question, reading]) sent(entry);
+    await expect(endStaffedTest()).rejects.toThrow(/between a question and its answer/);
   });
 });
 

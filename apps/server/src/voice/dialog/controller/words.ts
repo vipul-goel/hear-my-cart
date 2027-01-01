@@ -12,18 +12,22 @@ import type { CallMode, KeyTable } from '../types.js';
  * digits, `star` and `the hash key`. Nothing the model or the caller said is ever part of them.
  */
 
-/** The first sentence of the line when a staffed call is linked, said in every case. */
-const CONNECTED_ALONE = 'Connected.';
+/**
+ * When a staffed call is linked to its lane (docs/FEATURES.md, section 3.1, step 8). The reading of
+ * the bill follows.
+ */
+export const CONNECTED_ALONE = 'Connected.';
 
 /**
- * When a staffed call is linked to its lane (docs/FEATURES.md, section 3.1, step 8): a sample
- * question to begin with. It names no key.
+ * The same on a call that does not read the bill by itself: with a sample question to begin with. It
+ * names no key.
  */
 export const CONNECTED = `${CONNECTED_ALONE} Ask about your bill, for example, what is my total.`;
 
 /**
- * When a solo demo starts: the cashier is simulated (docs/FEATURES.md, section 3.2, step 2). It asks
- * for nothing: the bill is still empty, and the simulated cashier begins to scan. It names no key.
+ * When a solo demo starts: the cashier is simulated (docs/FEATURES.md, section 3.2, step 2). The
+ * reading of the bill follows, which is still empty: the simulated cashier begins to scan. It names no
+ * key.
  */
 export const SOLO_STARTED = 'This is a solo demo, and the cashier is simulated.';
 

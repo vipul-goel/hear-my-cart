@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import type { CallFlow, FlowConsentGate, FlowSession } from '../../session/index.js';
 import type { Resolution } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import {
+  partsWithoutReading,
   scriptedResolver,
   sendRemovalOfFirstItem,
   staffedCall,
@@ -145,7 +146,7 @@ async function call(): Promise<Call> {
   const h = await staffedCall({
     flow: (deps) =>
       withUnreadableGate(
-        createConversationFlow(deps, { ...conversationParts(deps), resolver }),
+        createConversationFlow(deps, { ...partsWithoutReading(deps), resolver }),
         reads,
       ),
   });

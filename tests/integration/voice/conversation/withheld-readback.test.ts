@@ -5,8 +5,10 @@ import {
   type FakeIntentStep,
   type IntentContext,
 } from '@hear-my-cart/server/ai';
+import type { CallHandle } from '@hear-my-cart/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { linesOfTheReading } from '../../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
 import { createFakeFacades, type FakeFacades } from '../../../support/fake-facade/index.js';
 import {
   createScriptedVoiceApp,
@@ -29,6 +31,7 @@ import {
   SPOKEN_SO_FAR,
   aboutItem,
   armReadback,
+  conversationOver,
   draftsMade,
   drain,
   expectCoffeeCard,
@@ -37,6 +40,7 @@ import {
   expectOneCard,
   expectReadback,
   finishSpeech,
+  hearTheBill,
   latestReadback,
   press,
   say,
@@ -52,7 +56,8 @@ import {
  * and section 6.5; docs/TEST_PLAN.md, T13 and T06): the real signed webhook and relay socket, the
  * real call session and the full call flow, over fake facades that already hold the link to a
  * lane's basket, so that 2 at the welcome connects the call at once. The basket is the sample one:
- * instant coffee two, rice one, bread one, tea one.
+ * instant coffee two, rice one, bread one, tea one. The call reads it aloud by itself then, and the
+ * caller hears that out: nothing on the bill changes after that, so nothing more of it is read.
  *
  * While the view of the bill is stale, or has a gap in the register's events, no reading of a
  * request is said. In its place the caller hears one fixed line, word for word. That line is not a
@@ -101,6 +106,8 @@ afterEach(async () => {
         'every utterance the call sent to the model had a reply in the test',
       ).toEqual([]);
       expectEveryDraftReadBack(conversation);
+      // It fails when a line of the reading was sent between a question and its yes.
+      linesOfTheReading(conversation.app.capture.records(), conversation.handle);
       expectCleanLog(conversation.app.capture, [
         ...conversation.said.filter((text) => text.length > 3),
         SPOKEN_SO_FAR,
@@ -166,12 +173,12 @@ function scriptModel(intents: FakeIntentProvider): TestModel {
  * the welcome out and presses 2, which connects the call to that basket at once.
  */
 async function staffedConversation(): Promise<Conversation> {
-  const fakes: FakeFacades[] = [];
+  const fakes: { readonly fake: FakeFacades; readonly handle: CallHandle }[] = [];
   const app = await createScriptedVoiceApp({
     env: localVoiceEnv('full'),
     facades: (handle, scheduler) => {
       const fake = createFakeFacades({ clock: scheduler, call: handle, start: 'linked' });
-      fakes.push(fake);
+      fakes.push({ fake, handle });
       return fake;
     },
   });
@@ -185,39 +192,35 @@ async function staffedConversation(): Promise<Conversation> {
   if (relayToken === undefined || relayToken === null) {
     throw new Error('The call was not answered with a relay token.');
   }
-  const call = await caller.connect();
-  await flush(call, app.scheduler);
+  const relay = await caller.connect();
+  await flush(relay, app.scheduler);
 
-  const [fake] = fakes;
+  const [made] = fakes;
   const [tracker] = app.trackers();
-  if (fake === undefined || fakes.length !== 1) {
+  if (made === undefined || fakes.length !== 1) {
     throw new Error('The connected call did not get one set of fake facades.');
   }
   if (tracker === undefined) throw new Error('The connected call has no playback tracker.');
-  const conversation: Conversation = {
+  const conversation = conversationOver({
     app,
-    call,
-    fake,
+    relay,
+    ...made,
     tracker,
     model,
-    timing: app.config.timing,
     relayToken,
-    said: [],
-    cutOff: new Set<string>(),
-  };
+    readNoMore: null,
+  });
   conversations.push(conversation);
 
   finishSpeech(conversation);
   await press(conversation, '2');
-  await drain(conversation);
-  finishSpeech(conversation);
-  await wait(conversation, 0);
+  await hearTheBill(conversation);
   return conversation;
 }
 
-/** Everything the caller heard after the first `mark` utterances. */
+/** Everything the caller heard after the first `mark` lines, whatever read or said it. */
 function heardSince(conversation: Conversation, mark: number): string[] {
-  return conversation.call.utterances().slice(mark);
+  return conversation.everyLine().slice(mark);
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -239,7 +242,7 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
       expectReadback(readback, { item: COFFEE, counts: ['two', 'one'] });
       await armReadback(conversation, COFFEE);
 
-      const mark = conversation.call.utterances().length;
+      const mark = conversation.everyLine().length;
       const notice = reason === 'stale' ? [FEED_LOSS] : [];
       conversation.fake.register.setAvailability(reason);
       const forSeven = await spokenAfter(conversation, () => press(conversation, '7'));
@@ -279,7 +282,7 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
 
     // 2 removes the item: the server makes the draft and queues its readback, which is sent only
     // when the server's time moves on. The view goes stale before it does.
-    const mark = conversation.call.utterances().length;
+    const mark = conversation.everyLine().length;
     conversation.call.press('2');
     await conversation.call.sync();
     expect(draftsMade(conversation.fake), 'one draft is made').toHaveLength(1);

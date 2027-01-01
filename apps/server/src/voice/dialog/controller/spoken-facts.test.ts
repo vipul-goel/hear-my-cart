@@ -108,6 +108,7 @@ import {
   QUIET_MS,
   configFor,
   conversationHarness,
+  partsWithoutReading,
   soloCall,
   staffedCall,
   type ConversationHarness,
@@ -1429,7 +1430,10 @@ describe('[F08] what the record is never told', () => {
 const reads = (calls: readonly string[]): number =>
   calls.filter((call) => call === 'query.view').length;
 
-/** A linked call whose facade calls are written down, with the listeners as built, or these. */
+/**
+ * A linked call whose facade calls are written down, with the listeners as built, or these. It reads
+ * nothing of the bill by itself: what is asked for in its own lines is what these tests are about.
+ */
 async function watchedCall(
   mode: CallMode,
   listeners?: readonly NoticeListener[],
@@ -1439,7 +1443,7 @@ async function watchedCall(
   const flow = (deps: DialogDeps): CallFlow => {
     const watched = watchedFacades(deps, calls);
     return createConversationFlow(watched, {
-      ...conversationParts(watched),
+      ...partsWithoutReading(watched),
       resolver,
       ...(listeners === undefined ? {} : { noticeListeners: listeners }),
     });
@@ -1470,7 +1474,7 @@ async function registerCall(listener: (register: TestRegister) => NoticeListener
         },
       };
       const routed: DialogDeps = { ...deps, facades: { ...deps.facades, query } };
-      const parts = conversationParts(routed);
+      const parts = partsWithoutReading(routed);
       return createConversationFlow(routed, { ...parts, noticeListeners: [listener(register)] });
     },
   });

@@ -17,7 +17,10 @@ import { servicesOfApp } from '../../wiring/test-support.js';
 import { act, laneWithSample, scopeOf, type World } from '../inject/test-support.js';
 import { MOCK_CALL_LABEL } from './label.js';
 import {
+  BILL_READ,
+  DEMO_READ,
   SCANNED_AFTER_MS,
+  SCANS_READ,
   runPiped,
   runPipedDemo,
   shownAs,
@@ -46,7 +49,6 @@ const WELCOME = shownAs(
   'If you have a code from the cashier, say code.',
 );
 const SOLO_STARTED = shownAs('This is a solo demo, and the cashier is simulated.');
-const ONE_COFFEE = shownAs('Instant coffee.', 'One packet is on the register.');
 const TWO_COFFEES = shownAs('Instant coffee.', 'Two packets are on the register.');
 const READBACK = shownAs(
   'Instant coffee, 200 g packet.',
@@ -127,6 +129,7 @@ describe('[F10] a solo demo in a typed call', () => {
       ...WELCOME,
       pressed('1'),
       ...SOLO_STARTED,
+      ...DEMO_READ,
       said(ASK_COFFEES),
       ...TWO_COFFEES,
       said(ASK_ONE_COFFEE),
@@ -151,6 +154,7 @@ describe('[F10] a solo demo in a typed call', () => {
       ...WELCOME,
       pressed('1'),
       ...SOLO_STARTED,
+      ...DEMO_READ,
       said(ASK_ONE_COFFEE),
       ...READBACK,
       said('yes'),
@@ -176,9 +180,11 @@ describe('[F10] a solo demo in a typed call', () => {
         ...WELCOME,
         printed,
         ...SOLO_STARTED,
+        // The pipe waits until the call is quiet: every item was scanned and read, one after another,
+        // and the total is still to come.
+        ...SCANS_READ,
         said(ASK_COFFEES),
-        // The question comes so soon that one item has been scanned.
-        ...ONE_COFFEE,
+        ...TWO_COFFEES,
         ...END_OF_INPUT,
       ]);
       expectCleanEnd(terminal);
@@ -192,6 +198,7 @@ describe('[F10] a solo demo in a typed call', () => {
       ...WELCOME,
       pressed('1'),
       ...SOLO_STARTED,
+      ...DEMO_READ,
       said(ASK_ONE_COFFEE),
       ...READBACK,
       pressed('2'),
@@ -211,9 +218,9 @@ describe('[F10] a solo demo in a typed call', () => {
       ).length;
     await type('/1');
     await expectNext(pressed('1'), ...SOLO_STARTED);
-    // The simulated cashier scans the items one by one while nothing is typed.
+    // The simulated cashier scans the items one by one while nothing is typed, and the call reads them.
     await terminal.pass(SCANNED_AFTER_MS);
-    await expectNext();
+    await expectNext(...DEMO_READ);
     await type(ASK_ONE_COFFEE);
     await expectNext(said(ASK_ONE_COFFEE), ...READBACK.slice(0, 1));
 
@@ -248,7 +255,10 @@ describe('[F10] a solo demo in a typed call', () => {
 /** A typed sentence with two words that no template has. */
 const SENTENCE = 'zebra marmalade how many instant coffees';
 
-/** A call that typed its way to a lane with the sample bill, and that the cashier accepted. */
+/**
+ * A call that typed its way to a lane with the sample bill, that the cashier accepted, and that has
+ * read the whole bill by itself.
+ */
 async function linkedAtKeyboard() {
   const person = await atKeyboard();
   const { server, type, expectNext } = person;
@@ -273,7 +283,8 @@ async function linkedAtKeyboard() {
   const offerId = services.pairing.laneView(label)?.offer?.offerId;
   if (offerId === undefined) throw new Error('expected a call to accept');
   expect(await act(world, label, { type: 'AcceptPair', generation, offerId })).toEqual(applied);
-  await expectNext(...shownAs('Connected.', 'Ask about your bill, for example, what is my total.'));
+  await expectNext(...shownAs('Connected.'));
+  await expectNext(...BILL_READ);
 
   const call = CallHandleSchema.parse(recordsOf(server, 'typed call connected')[0]?.['call']);
   const linked = (): boolean => services.pairing.laneView(label)?.state.status === 'linked';

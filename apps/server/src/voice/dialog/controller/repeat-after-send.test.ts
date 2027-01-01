@@ -5,7 +5,7 @@ import type { RequestFacade } from '../../../services/facade.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import { BILL_UNAVAILABLE, MENU_LEFT } from '../guided/index.js';
 import type { CallMode, DialogDeps, Resolution } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import {
   AFTER_MS,
   COFFEE,
@@ -53,7 +53,12 @@ import {
   type QueueFault,
   type RepeatAsked,
 } from './menu-repeat-support.js';
-import { soloCall, staffedCall, type ConversationHarness } from './test-support.js';
+import {
+  partsWithoutReading,
+  soloCall,
+  staffedCall,
+  type ConversationHarness,
+} from './test-support.js';
 
 /*
  * What 7 and a repeat asked for in speech say once a request was sent after a line that says
@@ -700,7 +705,7 @@ for (const repeat of REPEATS) {
       const h = await staffedCall({
         flow: (deps) =>
           queueLosing(
-            createConversationFlow(deps, { ...conversationParts(deps), resolver }),
+            createConversationFlow(deps, { ...partsWithoutReading(deps), resolver }),
             queue,
           ),
       });
@@ -795,7 +800,7 @@ for (const repeat of REPEATS) {
           },
         };
         const read: DialogDeps = { ...deps, facades: { ...deps.facades, request } };
-        return createConversationFlow(read, { ...conversationParts(read), resolver });
+        return createConversationFlow(read, { ...partsWithoutReading(read), resolver });
       },
     });
     const c: HarnessCall = { h, resolver, mode: 'staffed' };

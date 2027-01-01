@@ -14,7 +14,7 @@ import type { SoloCall } from './index.js';
  * here, and no model is asked.
  *
  * The next scan comes `SCAN_AFTER_MS` after the last of these has ended:
- * - the lines said so far are over (`SoloCall.spokenBy`), and none waits to be sent;
+ * - the lines said so far are over (`SoloCall.heardBy`), and none waits to be sent;
  * - the reading of the bill has nothing left to say (`SoloCall.readingOver`);
  * - nothing that the caller said is being worked out (`SoloCall.workingOut`);
  * - the caller has been quiet. A key or words count from when they came. A sign of the caller that
@@ -29,12 +29,14 @@ import type { SoloCall } from './index.js';
  * or none that the call can take up. `SCAN_AT_LATEST_MS` after the first such sound since the last
  * scan, or after the lines said by then are over, only the last of the points above still holds a
  * scan back: a confirmation, a request and the keypad menu are the caller's own steps. An input that
- * the call took up was no noise (`takenUp`), and that time is then counted afresh from the next one,
- * so a caller who asks one thing after the other is always waited for. The time is shorter than the
- * one a request waits for its review at most (`REVIEW_AT_LATEST_MS` of the solo dialog), since
- * nothing is decided here: an item that is scanned too early is still on the bill to be asked about.
- * Only the review total of a caller who is finished, below, waits for the reading of the bill also
- * after that time: it never comes before the items were read.
+ * the call took up was no noise (`takenUp`), nor was any before one of those steps was over, and that
+ * time is then counted afresh from the next one, so a caller who asks one thing after the other is
+ * always waited for, and hears the outcome of a request to its end, however long the request was
+ * open. The time is shorter than the one a request waits for its review at most
+ * (`REVIEW_AT_LATEST_MS` of the solo dialog), since nothing is decided here: an item that is scanned
+ * too early is still on the bill to be asked about. Only the review total of a caller who is
+ * finished, below, waits for the reading of the bill also after that time: it never comes before the
+ * items were read.
  *
  * A caller who is finished before the last scan (`finishWanted`) has heard that the rest is scanned
  * first. The rest is then scanned one after the other, every `SCAN_REST_MS`, with no wait for a line,
@@ -74,7 +76,7 @@ export interface Scans {
   input(wordsToCome: boolean): void;
   /** The call took up what the caller did last: it was no noise. */
   takenUp(): void;
-  /** `SoloCall.spokenBy` counts from a report of the playback tracker by now. */
+  /** `SoloCall.heardBy` counts from a report of the playback tracker by now. */
   lineFinished(): void;
   /** The caller is finished, and was told that the rest is scanned first. */
   finishWanted(): void;
@@ -106,6 +108,9 @@ interface Scanning {
   readFailed: boolean;
   signalFailed: boolean;
 }
+
+/** When the lines said so far are over for the caller. */
+const heardBy = (call: SoloCall): number => call.heardBy?.() ?? call.spokenBy();
 
 /** Refusals after which there is nothing left to do for a demo. */
 const OVER: ReadonlySet<SoloSignalRefusal> = new Set<SoloSignalRefusal>([
@@ -146,8 +151,11 @@ export function createScans(
   const waitOf = (scans: Scanning): number => {
     const { call, allScanned } = scans;
     const now = clock.now();
+    const callers = callersStep(call);
+    // What the caller did in a step of their own was no noise, and what it led to is heard out.
+    if (callers) scans.noiseUntil = null;
     // The review total never comes before the bill was read, whatever is heard near the phone.
-    if (callersStep(call) || (allScanned && call.readingOver?.() === false)) {
+    if (callers || (allScanned && call.readingOver?.() === false)) {
       scans.callerFreeSince = null;
       return SCAN_HELD_MS;
     }
@@ -166,7 +174,7 @@ export function createScans(
       scans.callerFreeSince,
       scans.callFreeSince,
       scans.quietFrom,
-      call.spokenBy(),
+      heardBy(call),
     );
     return Math.min(from + moment - now, untilLatest);
   };
@@ -270,7 +278,7 @@ export function createScans(
       if (running === null || (wordsToCome && paused(running.call))) return;
       const now = clock.now();
       running.quietFrom = now + (wordsToCome ? WORDS_AWAITED_MS : 0);
-      running.noiseUntil ??= Math.max(now, running.call.spokenBy()) + SCAN_AT_LATEST_MS;
+      running.noiseUntil ??= Math.max(now, heardBy(running.call)) + SCAN_AT_LATEST_MS;
       if (running.wish === 'prompt') running.wish = 'afterCaller';
       // Looked at once the input was handled, when it is known what came of it.
       lookIn(running, 0);

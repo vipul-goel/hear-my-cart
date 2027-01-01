@@ -34,8 +34,8 @@ class RecordedCall {
   readonly told: string[] = [];
   #taken = 0;
 
-  constructor(mode: Mode, tracker: Tracker) {
-    this.call = new QuestionCall({ kind: 'draft', mode, tracker });
+  constructor(mode: Mode, tracker: Tracker, readsNothing: boolean) {
+    this.call = new QuestionCall({ kind: 'draft', mode, tracker, readsNothing });
   }
 
   async linked(): Promise<void> {
@@ -277,10 +277,16 @@ const MOVES: readonly Move[] = [
 const STEPS = 40;
 const SEEDS = Array.from({ length: 12 }, (_, index) => index + 1);
 
+/**
+ * In half of the calls every item and every change is read as it comes, as with nothing set. In the
+ * other half the shopper has nothing read after the opening, and hears the alerts that they turn on.
+ */
+const readsNothingIn = (seed: number): boolean => seed % 2 === 0;
+
 /** One whole call. It ends early when the caller finishes a demo. */
 async function walk(mode: Mode, tracker: Tracker, seed: number): Promise<RecordedCall> {
   const choices = seeded(seed * 7_919);
-  const on = new RecordedCall(mode, tracker);
+  const on = new RecordedCall(mode, tracker, readsNothingIn(seed));
   for (const [words, reply] of REPLIES) on.call.reply(words, reply);
   await on.linked();
   for (let step = 0; step < STEPS; step += 1) await choices.pick(MOVES)(on, choices);
@@ -321,7 +327,7 @@ const AFTER_GIVING_UP: readonly Move[] = [
  */
 async function givenUpWalk(mode: Mode, seed: number): Promise<RecordedCall> {
   const choices = seeded(seed * 6_007);
-  const on = new RecordedCall(mode, 'fail-closed');
+  const on = new RecordedCall(mode, 'fail-closed', readsNothingIn(seed));
   for (const [words, reply] of REPLIES) on.call.reply(words, reply);
   await on.linked();
   for (let request = 0; request < 4; request += 1) {
@@ -422,6 +428,13 @@ describe('[T12][F08] the walks', () => {
       /^Rice now has a discount of \w+ rupees\.$/m,
     ]) {
       expect(alert.test(byItself), `an alert, ${String(alert)}`).toBe(true);
+    }
+    for (const read of [
+      /^Instant coffee, two packets, four hundred eighty rupees\. Rice, /m,
+      /^Tea(?: again)?\. (?:Two|Three) boxes now, /m,
+      /^Rice now has a discount of \w+ rupees\. It costs [a-z ]+ rupees now\.$/m,
+    ]) {
+      expect(read.test(byItself), `read by itself, ${String(read)}`).toBe(true);
     }
   });
 });

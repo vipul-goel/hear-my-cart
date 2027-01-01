@@ -33,7 +33,9 @@ import type {
   ConfirmationRequest,
   FlowSession,
   PlaybackTracker,
+  SpeechPriority,
   SpeechTurn,
+  UtteranceId,
 } from '../types.js';
 import { createCallSession } from './call-session.js';
 import { SPEECH_PER_WORD_MS, WORDS_HANDED_OVER_MS, countSpokenWords } from './certainly-after.js';
@@ -97,7 +99,7 @@ export interface CallHarness {
   hear(...wires: readonly Wire[]): void;
   /** What waits to be sent is sent. */
   send(): void;
-  say(priority: 'answer' | 'outcome', words: string): void;
+  say(priority: SpeechPriority, words: string): UtteranceId;
   /** Opens a confirmation, whose readback then waits to be sent. */
   ask(request?: Partial<ConfirmationRequest>): void;
   /**
@@ -114,11 +116,33 @@ export interface CallHarness {
 export interface CallHarnessOptions {
   /** What judges a spoken answer: the closed list as a rule; null for a call that has no judge. */
   readonly readAnswer?: NonNullable<CallSessionDeps['readAnswer']> | null;
+  /**
+   * True gives a flow that takes the reports of its lines: `told` then holds `finished: <words>` for
+   * a line that has finished, and `cut by <what>: <words> | <words>` for lines cut off or refused.
+   */
+  readonly takesReports?: boolean;
+}
+
+/** The parts of a flow that take the reports of its lines, each put into `told`. */
+function reportsInto(told: string[]): Pick<CallFlow, 'lineSent' | 'linesCut'> {
+  const wordsOf = new Map<() => void, string>();
+  return {
+    lineSent: (words = '') => {
+      const finished = (): void => {
+        told.push(`finished: ${words}`);
+      };
+      wordsOf.set(finished, words);
+      return finished;
+    },
+    linesCut: ({ by, lines }) => {
+      told.push(`cut by ${by}: ${lines.map((line) => wordsOf.get(line)).join(' | ')}`);
+    },
+  };
 }
 
 export function harness(
   track: Track,
-  { readAnswer = yesNo }: CallHarnessOptions = {},
+  { readAnswer = yesNo, takesReports = false }: CallHarnessOptions = {},
 ): CallHarness {
   const scheduler = createFakeScheduler(1_000_000);
   const capture = createLineCapture();
@@ -154,6 +178,7 @@ export function harness(
     gateAnswer: (result) => told.push(`answer ${result}`),
     callerActive: () => told.push('caller active'),
     ended: () => undefined,
+    ...(takesReports ? reportsInto(told) : {}),
   };
   const session = createCallSession({
     // Built at run time: a well-formed identifier, never a real one.

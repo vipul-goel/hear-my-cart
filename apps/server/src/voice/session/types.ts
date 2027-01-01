@@ -59,16 +59,28 @@ declare const utteranceIdBrand: unique symbol;
  */
 export type UtteranceId = string & { readonly [utteranceIdBrand]: true };
 
-/** Highest first. */
+/**
+ * Highest first: the priorities of the lines that can be said while a confirmation is pending. The
+ * reading of the bill is none of them, since nothing of it is sent then (`SpeechPriority`).
+ */
 export const SPEECH_PRIORITIES = ['safety', 'outcome', 'answer', 'alert'] as const;
 /**
  * - `safety`: a safety or feed-loss notice;
  * - `outcome`: the outcome of a confirmed request;
  * - `answer`: a direct answer, a prompt, a menu or a readback;
  * - `alert`: an optional alert. Held while the caller speaks and for the quiet window after;
- *   not spoken in pause mode.
+ *   not spoken in pause mode;
+ * - `reading`: a line in which the call reads the bill aloud by itself. It comes after every other
+ *   priority, and an interrupted outcome that waits to be said again goes first. It is held while the
+ *   caller speaks and for the quiet window after, as an alert is. The speech queue itself also holds
+ *   it while the consent gate has a confirmation pending, or cannot say whether it has: nothing of the
+ *   reading is ever sent between a question and its yes, whoever queued the line and whenever. Pause
+ *   mode does not hold it, and an alert that pause mode holds does not either. The queue never says it
+ *   again itself, after an interruption or a platform error: the flow is told of both
+ *   (`CallFlow.linesCut`). It is dropped once the call is being ended. The `speechSent` log line names
+ *   it by this word.
  */
-export type SpeechPriority = (typeof SPEECH_PRIORITIES)[number];
+export type SpeechPriority = (typeof SPEECH_PRIORITIES)[number] | 'reading';
 
 /** Something to say. */
 export interface Utterance {
@@ -151,9 +163,11 @@ export interface SentUtterance {
 
 /**
  * The order in which a call speaks. One utterance is sent at a time, highest priority first,
- * oldest first within a priority. The queue never talks over the caller with an alert, keeps an
- * outcome that was interrupted and says it again at the next pause in the conversation before
- * any alert, and queues unsent speech again after a platform error.
+ * oldest first within a priority. The queue never talks over the caller with an alert or a line of
+ * the reading, keeps an outcome that was interrupted and says it again at the next pause in the
+ * conversation before any of those, and queues unsent speech again after a platform error, a line of
+ * the reading excepted. It sends no line of the reading while a confirmation is pending
+ * (`SpeechPriority`).
  */
 export interface SpeechQueue {
   /** Queues an utterance and returns the id it is sent under. */
@@ -229,6 +243,13 @@ export interface FlowSpeechQueue extends SpeechQueue {
    * report of playback and nothing else: it is never consent and says nothing about a confirmation.
    */
   cutUnheard?(id: UtteranceId): boolean;
+  /**
+   * Optional: without it, every line that `waiting` counts may be one. Whether something waits that
+   * the queue says before a line of the reading: a line of another priority, also in its coalescing
+   * window, or an interrupted outcome that it keeps. An alert that pause mode holds is none, since the
+   * reading does not wait for it.
+   */
+  readonly aheadOfReading?: () => boolean;
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -1028,7 +1049,8 @@ export type FlowConsentGate = Omit<ConsentGate, 'key' | 'heard' | 'answered'>;
  * What a call flow sees of the playback tracker, inside its view of the session: the shapes it
  * recorded. The tracker hears of an inbound message only from the call's socket, and of a sent
  * utterance only from the speech queue once the socket accepted it. The flow cannot ask it for an
- * answer: that an utterance has finished is told to a flow that takes it (`CallFlow.lineSent`).
+ * answer: that an utterance has finished is told to a flow that takes it (`CallFlow.lineSent`), and
+ * so is that it was cut off (`CallFlow.linesCut`).
  */
 export type FlowPlaybackView = Pick<PlaybackTracker, 'observedShapes'>;
 
@@ -1177,11 +1199,45 @@ export interface InputModes {
    * and no confirmation.
    */
   speechStartsAfresh?(): void;
+  /**
+   * Optional: without it, nothing is known of it. Whether the caller is speaking now, as the
+   * platform's event about the caller's speech last said (`clientSpeaking` with `on`), with no other
+   * such event and no final prompt since. A partial prompt changes nothing here, and pause mode does
+   * not either. An event that the platform never sends leaves it true, so whoever waits for the
+   * caller to be done waits for a limited time only.
+   */
+  callerSpeaking?(): boolean;
 }
 
 /* ------------------------------------------------------------------------------------------ *
  * The call session and the call flow
  * ------------------------------------------------------------------------------------------ */
+
+/**
+ * What cut lines of the call off, as far as the session knows (`LinesCut`):
+ * - `playback`: the playback tracker's answer for the line became `interrupted`, whether the voice or
+ *   a key cut it off;
+ * - `voice`: an `interrupt` that can be about anything that was still to be heard, as one for the
+ *   caller's voice is;
+ * - `key`: an `interrupt` that reports what a key cut off (call/key-cut.ts);
+ * - `refused`: the platform reported an error, which is taken to be about the line that was sent last,
+ *   asides left out. The speech queue may say that line again itself (`CallSpeechQueue.platformError`).
+ */
+export const LINES_CUT_BY = ['playback', 'voice', 'key', 'refused'] as const;
+export type LinesCutBy = (typeof LINES_CUT_BY)[number];
+
+/** Lines of the call that were cut off or refused, for `CallFlow.linesCut`. */
+export interface LinesCut {
+  readonly by: LinesCutBy;
+  /**
+   * The lines, oldest first and never none, each named by what `CallFlow.lineSent` gave back for it.
+   * For `voice` it is every line that was still to be heard as far as the session knows: every line
+   * whose end was not reported, however long ago it was sent, among the lines that the session keeps
+   * (`lineSent`). So on a call whose tracker reports no end it names lines that were over long before.
+   * For `key` it is those of them that were sent before the key.
+   */
+  readonly lines: readonly (() => void)[];
+}
 
 /**
  * The conversation on top of a session: the welcome, menus, questions and requests. The session
@@ -1310,6 +1366,23 @@ export interface CallFlow {
    * from the tracker, and nothing here opens, arms or consumes a confirmation.
    */
   lineSent?(words?: string): () => void;
+  /**
+   * Optional. Lines that the call has sent were cut off, or refused by the platform: which ones, and
+   * by what (`LinesCut`). Only a line that `lineSent` was asked about can be named, and none that was
+   * reported as finished. It comes after the session has done everything else it does for the same
+   * message, `callerActive` excepted, which follows it, and it is called as the methods here are, one
+   * at a time and in order, never once the call is over.
+   *
+   * A tracker that answers `interrupted` for a line does so as the very `interrupt` that cut it off
+   * comes in: the line is then named for `playback` alone, and not again for `voice` or `key`. On a
+   * call whose tracker gives no answer a line can be named more than once, and so can the line that
+   * was sent last when platform errors come in a row. Not told of: a line that was cut off without
+   * any message of the platform, since the session does not know of it.
+   *
+   * This is a report and nothing else, as `lineSent` is: what is cut off, what is said again and what
+   * the consent gate makes of it are the same with it and without it.
+   */
+  linesCut?(cut: LinesCut, session: FlowSession): void;
   /** The call is over. Called once; nothing can be said any more. */
   ended(source: CallEndSource, session: FlowSession): void;
 }
@@ -1365,10 +1438,11 @@ export interface CallFlow {
  *   after the moment that the gate names (`SpokenReply.began`), or after a question that the call has
  *   asked back was sent. A yes is judged above all by when its words came, and needs no report that the
  *   caller began to speak.
- * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its
- *   readback again itself when that was the text sent last; three in a row give the feed-loss
- *   notice.
- * Every inbound message is also shown to the playback tracker.
+ * - `error`: recorded without values; unsent speech is queued again, a line of the reading excepted,
+ *   and the consent gate reads its readback again itself when that was the text sent last; three in a
+ *   row give the feed-loss notice.
+ * Every inbound message is also shown to the playback tracker. A flow that has a `linesCut` is told
+ * which lines an `interrupt` or an `error` was about, as far as the session knows.
  *
  * On a call whose spoken answers count (`CallSessionDeps.readAnswer`) the session also notices when
  * the call has been silent for a while with a confirmation pending, and tells the gate, which may
@@ -1383,8 +1457,9 @@ export interface CallSession extends RelayCallHandler {
   /**
    * What the flow sees of the playback tracker: the event shapes it recorded, and nothing else.
    * The tracker hears of inbound messages only through `onMessage`, which the flow's view of the
-   * session (`FlowSession`) does not have, and of sends only from the speech queue. The one answer
-   * that reaches a flow is `finished`, and it is told, not asked for (`CallFlow.lineSent`).
+   * session (`FlowSession`) does not have, and of sends only from the speech queue. The answers that
+   * reach a flow are `finished` (`CallFlow.lineSent`) and `interrupted` (`CallFlow.linesCut`), and
+   * they are told, not asked for.
    */
   readonly playback: FlowPlaybackView;
   /**
@@ -1403,7 +1478,8 @@ export interface CallSession extends RelayCallHandler {
   /**
    * Pauses or resumes speech interpretation. Pausing invalidates the live turn and ends a
    * pending confirmation as `paused`. While paused, every prompt is dropped, alerts are not
-   * spoken, and speech is sent as not interruptible by the caller's voice.
+   * spoken, and speech is sent as not interruptible by the caller's voice. The reading of the bill
+   * goes on.
    */
   setPaused(paused: boolean): void;
   /**

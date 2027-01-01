@@ -28,6 +28,7 @@ import {
   scriptCoffeeQuestion,
   sendInDemo,
   totalLine,
+  untilOfferRead,
   untilReviewTotal,
   untilScanned,
   type Caller,
@@ -40,8 +41,9 @@ import {
 /*
  * The scans of a solo demo on whole calls (docs/TEST_PLAN.md, T02; docs/FEATURES.md, F06 "Solo
  * mode"): the bill starts empty, and the simulated cashier scans the items of the sample one by one,
- * instant coffee twice. It waits while the caller speaks, is answered, has a question to say yes or
- * no to, or has a request open. A staffed call has no such cashier.
+ * instant coffee twice. It waits while an item is read to the caller, and while the caller speaks, is
+ * answered, has a question to say yes or no to, or has a request open. A staffed call has no such
+ * cashier.
  *
  * The time moves only where a test moves it, and a line is over only when it was heard out.
  */
@@ -89,16 +91,27 @@ async function begin(shop: Shop, number: string = NUMBER_A): Promise<Demo> {
   return { shop, world, caller, demo };
 }
 
-/** The caller stays quiet until so many items were scanned. Gives how long it took. */
-async function quietUntil({ world, demo }: Demo, count: number): Promise<number> {
-  let passed = 0;
-  for (; demo.scans.length < count; passed += STEP_MS) {
-    if (passed > LONG_MS) throw new Error(`Only ${String(demo.scans.length)} items were scanned.`);
-    await world.pass(STEP_MS);
+/**
+ * The caller stays quiet until so many items were scanned, and hears each of them read. Gives how
+ * long the last scan came after the end of the last thing said.
+ */
+async function quietUntil({ world, caller, demo }: Demo, count: number): Promise<number> {
+  let quiet = 0;
+  while (demo.scans.length < count) {
+    if (quiet > LONG_MS) throw new Error(`Only ${String(demo.scans.length)} items were scanned.`);
+    if (caller.playing().length > 0) {
+      const scans = demo.scans.length;
+      await caller.hearOut();
+      expect(demo.scans, 'nothing is scanned while an item is read').toHaveLength(scans);
+      quiet = 0;
+    } else {
+      await world.pass(STEP_MS);
+      quiet += STEP_MS;
+    }
   }
   expect(demo.scans, 'one at a time').toHaveLength(count);
   expect(demo.bill()?.totalPaise).toBe(TOTALS[count - 1]);
-  return passed;
+  return quiet;
 }
 
 /** So much time passes, and nothing is scanned in it. */
@@ -109,7 +122,7 @@ async function expectNoScanFor({ world, demo }: Demo, ms: number): Promise<void>
 }
 
 describe('[T02] the scans of a solo demo', () => {
-  it('[T02][F06] with a caller who does nothing, five items come one by one, each a moment after the one before, until the bill is the sample at 114000 paise; nothing is scanned or said after that', async () => {
+  it('[T02][F06] with a caller who does nothing, five items come one by one, each a moment after the one before was read, until the bill is the sample at 114000 paise; its total is read, and nothing is scanned or said after that', async () => {
     const on = await begin(await openShop());
     const { world, caller, demo } = on;
     for (let count = 1; count <= SCANNED.length; count += 1) {
@@ -126,10 +139,13 @@ describe('[T02] the scans of a solo demo', () => {
     }));
     expect(lines).toEqual(basketFixture.sampleLines);
 
+    await untilScanned(on.shop, caller);
+    caller.read();
     await expectNoScanFor(on, 2 * LONG_MS);
     expect(demo.bill()).toMatchObject({ state: 'SCANNING', totalPaise: SAMPLE });
     expect([demo.actions, demo.cards], 'nothing but scans').toEqual([[], []]);
     expect(caller.heard(), 'nothing is said by itself').toEqual([]);
+    expect(caller.read(), 'nothing is read again').toEqual([]);
     expect(world.model.asked(), 'no model is asked').toEqual([]);
   });
 
@@ -138,12 +154,15 @@ describe('[T02] the scans of a solo demo', () => {
     const { world, caller, demo } = on;
     world.model.whenAsked(TOTAL, plainAnswer({ kind: 'query', field: 'total' }));
     await quietUntil(on, 1);
+    // The item is read to its end, and the caller asks before the next one.
+    await caller.hearOut();
     const answered = await speak(world, caller, TOTAL);
     const scans = demo.scans.length;
     expect(answered).toEqual([totalLine(TOTALS[scans - 1] ?? 0)]);
     await caller.hearOut();
     expect(demo.scans, 'nothing is scanned under the answer').toHaveLength(scans);
     expect(await quietUntil(on, scans + 1)).toBeGreaterThanOrEqual(MOMENT_MS);
+    await caller.hearOut();
     // A key is answered in the same way.
     expect(await caller.press('3')).toEqual([totalLine(TOTALS[scans] ?? 0)]);
     await caller.hearOut();
@@ -201,7 +220,9 @@ describe('[T02] the scans of a solo demo', () => {
       await world.pass(STEP_MS);
     }
     expect(demo.scans, 'the list goes on as it is').toEqual(SCANNED);
-    const coffee = demo.bill()?.lines.filter(({ sku, quantity }) => sku === 'COF-I' && quantity > 0);
+    const coffee = demo
+      .bill()
+      ?.lines.filter(({ sku, quantity }) => sku === 'COF-I' && quantity > 0);
     expect(coffee?.map(({ quantity }) => quantity)).toEqual([1]);
     expect(demo.bill()?.totalPaise).toBe(90_000);
   });
@@ -224,7 +245,7 @@ describe('[T02] "I\'m finished" and 8 before the last scan', () => {
   ] as const;
 
   it.each(WAYS.flatMap((way) => [1, 4].map((count) => ({ ...way, count }))))(
-    '[T02][F06] $way with $count scanned: the call says that the rest comes first, the rest is scanned, and the review total of the whole bill follows by itself, once; then the call ends after the quiet',
+    '[T02][F06] $way with $count scanned: the call says that the rest comes first, the rest is scanned and read, and the review total of the whole bill follows by itself, once; then the offer that was not told yet is read, and the call ends after the quiet',
     async ({ say, count }) => {
       const on = await begin(await openShop());
       const { world, caller, demo } = on;
@@ -234,7 +255,7 @@ describe('[T02] "I\'m finished" and 8 before the last scan', () => {
       await untilReviewTotal(world, caller);
       expect(demo.scans).toEqual(SCANNED);
       expect(demo.bill()).toMatchObject({ state: 'READY', totalPaise: SAMPLE });
-      await expectQuietEnd(world, caller, reviewTotal(SAMPLE));
+      await expectQuietEnd(world, caller, await untilOfferRead(world, caller));
       await expectClosingWords(world, caller);
       expect(caller.lines().filter((line) => line === reviewTotal(SAMPLE))).toHaveLength(1);
       expect(demo.actions, 'marked ready once').toEqual(['Ready']);
@@ -276,7 +297,8 @@ describe('[T02] two solo calls and a staffed call side by side', () => {
     await quietUntil(first, 3);
     const second = await begin(shop, NUMBER_B);
     // The first went on while the second dialled: a new demo beside a bill already scanned.
-    await untilScanned(shop, first.caller);
+    expectOnlyScanned(first.demo);
+    expect(first.demo.scans).toEqual(SCANNED);
     expect(second.demo.scans.length).toBeLessThan(SCANNED.length);
     expect(shop.simulatedCashiers()).toBe(2);
     expect(first.demo.bill()?.id).not.toBe(second.demo.bill()?.id);

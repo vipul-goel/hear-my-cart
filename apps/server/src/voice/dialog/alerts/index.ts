@@ -37,6 +37,11 @@ import {
  * Opt-in alerts and the one watched line (docs/FEATURES.md, F03 and sections 6.6 and 6.7).
  *
  * What the call says, and when:
+ * - Nothing of its own while the call reads every item and every change of the bill by itself
+ *   (`dialog/reading`), as it does unless the shopper has turned that down: each change is told once,
+ *   there. What this dialog says then is its replies alone. It follows the changes and the watch all
+ *   the same, so that it goes on from the bill as it is when the shopper wants only totals, or
+ *   nothing read. An announcement that waits as every item is read again is taken back.
  * - Nothing about a routine change unless the shopper opted in. Repeat and discount alerts start
  *   off and change only through `set`, which the conversation calls from speech, so they never
  *   change while speech is paused. A request outcome is never this dialog's: it is spoken whether
@@ -231,8 +236,11 @@ function statedByAnnouncement(
   return stated;
 }
 
-export const createAlertsDialog: CreateAlertsDialog = (deps) => {
+export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
   const { facades } = deps;
+
+  /** True while the call reads every change of the bill by itself. */
+  const readAloud = (): boolean => reading?.readsItems() === true;
 
   let repeats = false;
   let discounts = false;
@@ -363,7 +371,7 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
   const tell = (session: FlowSession, lineId: LineId, version: Version, reasons: Reasons): void => {
     const prior = takeBack(session, lineId);
     // No optional alert is spoken in pause mode, and the waiting one would now tell this change.
-    if (session.paused() || session.ended) return;
+    if (session.paused() || session.ended || readAloud()) return;
     announce(session, lineId, version, prior === null ? reasons : merged(prior.reasons, reasons));
   };
 
@@ -429,6 +437,11 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
       log({ event: 'alertNoticeFailed' }, 'a basket notice could not be handled for alerts');
     }
   };
+
+  // What waits is told by the reading once that reads every change again.
+  reading?.onLevel(() => {
+    if (readAloud() && following !== null) dropWaiting(following.session);
+  });
 
   const dialog: AlertsDialog = {
     start(session: FlowSession): void {

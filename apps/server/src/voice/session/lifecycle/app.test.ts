@@ -21,6 +21,7 @@ import {
 } from '../../../wiring/test-support.js';
 import type { SoloMode } from '../../../services/facade.js';
 import { SOLO_NOT_STARTED, SOLO_STARTED } from '../../dialog/controller/words.js';
+import { apartFromTheReading, type SaidApart } from '../../dialog/reading/in-log/test-support.js';
 import { notUnderstoodAtWelcome } from '../../dialog/welcome/words.js';
 import { welcome, welcomeChoices } from '../../templates/index.js';
 import { NOT_UNDERSTOOD, codePrompt } from '../../templates/pairing/index.js';
@@ -137,9 +138,9 @@ afterEach(async () => {
 
 /**
  * So long after the 1 that started a demo its simulated cashier has nothing left to scan, for a
- * caller who stays quiet, also when each item is tried three times.
+ * caller who stays quiet, also when each item is tried three times, and the bill was read out.
  */
-const SCANNED_BY_MS = 60_000;
+const SCANNED_BY_MS = 90_000;
 
 /** Lets the server handle what the call sent, run due timers, and send what it has. */
 async function flush(call: RelayCall, scheduler: FakeScheduler, ms = 0): Promise<void> {
@@ -176,6 +177,19 @@ function connectedHandle(testApp: TestApp): unknown {
   return handles[0];
 }
 
+/** What the call has said, with what it read of the bill by itself apart from the rest. */
+function heardOn(testApp: TestApp, handle: unknown, call: RelayCall): SaidApart {
+  return apartFromTheReading(testApp.capture.records(), String(handle), call.utterances());
+}
+
+/** What a demo reads out as its simulated cashier scans, in the words that are read then. */
+const NOTHING_YET = 'Nothing is scanned yet. I will read each item as it is scanned.';
+const COFFEE_READ = 'Instant coffee, two hundred grams, two hundred forty rupees.';
+const COFFEE_AGAIN = 'Instant coffee again. Two packets now, four hundred eighty rupees.';
+const RICE_READ = 'Rice, five kilos, four hundred rupees.';
+const BREAD_READ = 'Bread, four hundred grams, one hundred rupees.';
+const TEA_READ = 'Tea, two hundred fifty grams, one hundred sixty rupees.';
+
 async function connectedCall(testApp: TestApp, callSid?: string) {
   const caller = callerFor(testApp, callSid);
   await caller.dial();
@@ -205,19 +219,30 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
 
   it('[F01] on a phone call, 1 at the welcome starts a solo demo: it says that the cashier is simulated, 3 gives the total of the sample once its items were scanned, and the call goes on', async () => {
     const testApp = await createTestApp({ env: localEnv('full') });
-    const { call } = await connectedCall(testApp);
+    const { call, handle } = await connectedCall(testApp);
 
     call.press('1');
     await flush(call, testApp.scheduler);
     expect(call.utterances()).toEqual([welcome(), SOLO_STARTED]);
     await flush(call, testApp.scheduler, SCANNED_BY_MS);
     expect(scans.asked).toEqual(['COF-I', 'RIC', 'COF-I', 'BRD', 'TEA']);
+    const { said, read } = heardOn(testApp, handle, call);
+    expect(said, 'nothing but the reading is said by itself').toEqual([welcome(), SOLO_STARTED]);
+    expect(read).toEqual([
+      NOTHING_YET,
+      COFFEE_READ,
+      RICE_READ,
+      COFFEE_AGAIN,
+      BREAD_READ,
+      TEA_READ,
+      expect.stringMatching(/^Your current total is one thousand one hundred forty rupees\. /u),
+    ]);
     call.press('3');
     await flush(call, testApp.scheduler);
 
-    const heard = call.utterances();
-    expect(heard).toHaveLength(3);
-    expect(heard[2]).toContain('one thousand one hundred forty rupees');
+    const heard = call.utterances().slice(said.length + read.length);
+    expect(heard).toHaveLength(1);
+    expect(heard[0]).toContain('one thousand one hundred forty rupees');
     expect(call.endReceived()).toBe(false);
     expect(call.closeInfo()).toBeNull();
     call.hangUp();
@@ -357,29 +382,48 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
       refused: ['RIC'],
       tries: 7,
       places: 1,
-      total: 'Your current total is seven hundred forty rupees.',
+      total:
+        'Three different items are on your bill, four units in all. Your current total is seven hundred forty rupees. Shall I read every item?',
+      reads: [
+        NOTHING_YET,
+        COFFEE_READ,
+        'Instant coffee, two packets now, four hundred eighty rupees, and bread, one hundred rupees, and tea, one hundred sixty rupees.',
+      ],
     },
     {
       name: 'one item, which has two places in the list',
       refused: ['COF-I'],
       tries: 9,
       places: 2,
-      total: 'Your current total is six hundred sixty rupees.',
+      total:
+        'Three different items are on your bill, one of each. Your current total is six hundred sixty rupees. Shall I read every item?',
+      reads: [
+        NOTHING_YET,
+        RICE_READ,
+        'Bread, one hundred rupees, and tea, one hundred sixty rupees.',
+      ],
+      // The offer of the store that is not on the bill yet: told once, also after Ready.
+      after: [
+        'Your current total is six hundred sixty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+      ],
     },
     {
       name: 'every item',
       refused: 'all' as const,
       tries: 15,
       places: 5,
-      total: 'No items are on the bill. Your current total is zero rupees.',
+      total:
+        'No items are on the bill. Your current total is zero rupees. Say repeat to hear it again.',
+      reads: [NOTHING_YET],
     },
   ])(
     '[F06] a register that refuses $name every time does not keep a caller who said "I\'m finished" waiting: the review total of what is on the bill comes, once, and nothing is scanned after it',
-    async ({ refused, tries, places, total }) => {
+    async ({ refused, tries, places, total, reads, after = [] }) => {
       scans.refused = refused;
       const testApp = await createTestApp({ env: localEnv('full') });
       const { scheduler } = testApp;
-      const { call } = await connectedCall(testApp);
+      const { call, handle } = await connectedCall(testApp);
+      const heard = () => heardOn(testApp, handle, call);
       call.press('1');
       while (scans.asked.length === 0) await flush(call, scheduler, 1_000);
       await speak(call, scheduler, "I'm finished");
@@ -389,22 +433,29 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
         SOLO_STARTED,
         'The simulated cashier scans the rest first. Then you will hear the review total.',
       ];
-      expect(call.utterances()).toEqual(before);
+      expect(heard().said).toEqual(before);
 
-      const review = `Your basket is marked ready for checkout. ${total} Say repeat to hear it again.`;
-      await flush(call, scheduler, 15_000);
-      expect(call.utterances()).toEqual([...before, review]);
+      // What is on the bill is read out as it is scanned, and what was refused is not.
+      const review = `Your basket is marked ready for checkout. ${total}`;
+      for (let passed = 0; heard().said.length < 4 && passed < 60_000; passed += 1_000) {
+        await flush(call, scheduler, 1_000);
+      }
+      expect(heard()).toEqual({ said: [...before, review], read: reads });
+      expect(call.utterances().at(-1), 'the review total after all that was read').toBe(review);
       expect(call.endReceived()).toBe(false);
       expect(scans.asked).toHaveLength(tries);
       expectFailedScans(testApp, places);
 
       // The call then ends as every finished demo does.
       await flush(call, scheduler, 60_000);
-      expect(call.utterances()).toEqual([
-        ...before,
-        review,
-        'The solo demo is finished, so this call will end now. Thank you, and goodbye.',
-      ]);
+      expect(heard()).toEqual({
+        said: [
+          ...before,
+          review,
+          'The solo demo is finished, so this call will end now. Thank you, and goodbye.',
+        ],
+        read: [...reads, ...after],
+      });
       expect(call.endReceived()).toBe(true);
       expect(scans.asked, 'nothing is scanned any more').toHaveLength(tries);
       expectFailedScans(testApp, places);

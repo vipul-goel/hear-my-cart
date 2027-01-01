@@ -13,6 +13,10 @@ import type {
 import type { ScriptedPlaybackTracker } from '@hear-my-cart/server/voice/session';
 import { expect } from 'vitest';
 
+import {
+  callsThatRead,
+  type CallsThatRead,
+} from '../../../../apps/server/test/spec/dialog/reading-support.js';
 import { ITEMS, type DemoItem } from '../../../e2e/register/demo-data.js';
 import { DEFAULT_SEED, DEFAULT_START_MS, createTestApp } from '../../../support/harness.js';
 import { createScriptedVoiceApp } from '../../../support/mock-relay-caller/index.js';
@@ -62,6 +66,12 @@ export interface WorldOptions {
   readonly seed?: number;
   /** Start of the server's clock. Default: a fixed time. */
   readonly startMs?: number;
+  /**
+   * True for shoppers who turn the reading off once their bill was read out after the link
+   * (`openParty`): an alert is told only to a shopper who has turned the reading down. Not in the app
+   * `failClosed`. Default: every item is read, as on every call that nothing was said on.
+   */
+  readonly readsNothing?: boolean;
 }
 
 interface Server {
@@ -74,18 +84,24 @@ interface Server {
   readonly intents: FakeIntentProvider | null;
   readonly trackers: () => readonly ScriptedPlaybackTracker[] | null;
   readonly tap: ((scope: BasketScope) => EventTap) | null;
+  /** The reading of each call; null where a test cannot reach it. */
+  readonly reading: CallsThatRead | null;
   close(): Promise<void>;
 }
 
 async function startServer(options: WorldOptions): Promise<Server> {
   const env = { ...localVoiceEnv('full'), ...options.env };
   const { seed = DEFAULT_SEED, startMs = DEFAULT_START_MS } = options;
+  // Only for shoppers who turn the reading off: every other call has the flow of the server itself.
+  const reading = options.readsNothing === true ? callsThatRead() : null;
+  const ofTheTest = reading === null ? {} : { flow: reading.flow };
   switch (options.app ?? 'scripted') {
     case 'scripted': {
-      const app = await createScriptedVoiceApp({ env, seed, startMs, register: {} });
-      return { ...app, registerOrigin: app.origin, tap: null };
+      const app = await createScriptedVoiceApp({ env, seed, startMs, register: {}, ...ofTheTest });
+      return { ...app, registerOrigin: app.origin, tap: null, reading };
     }
     case 'failClosed': {
+      if (reading !== null) throw new Error('No test reaches the reading of the real app.');
       const app = await createTestApp({ env, seed, startMs });
       const { origin, config, capture, scheduler } = app;
       return {
@@ -98,13 +114,14 @@ async function startServer(options: WorldOptions): Promise<Server> {
         intents: null,
         trackers: () => null,
         tap: null,
+        reading,
         close: () => app.close(),
       };
     }
     case 'tappedEvents': {
-      const app = await createTappedApp({ env, seed, startMs });
+      const app = await createTappedApp({ env, seed, startMs, ...ofTheTest });
       const { voice, services, registerOrigin, tap } = app;
-      return { ...voice, services, registerOrigin, tap, close: () => app.close() };
+      return { ...voice, services, registerOrigin, tap, reading, close: () => app.close() };
     }
   }
 }
@@ -238,6 +255,20 @@ export class World implements RegisterHost, PhoneHost {
     expect(await cashier.acceptPair(), 'the caller was accepted').toEqual(APPLIED);
     expect(caller.heard()).toEqual([CONNECTED]);
     return { cashier, caller };
+  }
+
+  /** True when the shoppers here turn the reading of their bill off. */
+  get readsNothing(): boolean {
+    return this.#server.reading !== null;
+  }
+
+  /** From now on nothing of the bill is read to the caller by itself. The call says so. */
+  async readNoMore(caller: Caller): Promise<string[]> {
+    const { reading } = this.#server;
+    if (reading === null) throw new Error('Open the world with { readsNothing: true } for this.');
+    reading.reads(caller.handle, 'nothing');
+    await this.settle();
+    return caller.heard();
   }
 
   /* Time */

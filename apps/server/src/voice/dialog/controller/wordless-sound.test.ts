@@ -78,6 +78,24 @@ describe('[F04] a sound that ended a question, with no words after it', () => {
     expect(asked(), 'after the caller was asked').toBe(1);
   });
 
+  it('[F03] whether words are still awaited: from the sound that ended a question until words come or the caller is asked', () => {
+    const { scheduler, sound } = rig();
+    expect(sound.waiting(), 'before any question').toBe(false);
+    sound.sign();
+    expect(sound.waiting(), 'a sign alone awaits nothing').toBe(false);
+    sound.questionEnded();
+    expect(sound.waiting()).toBe(true);
+    scheduler.advanceBy(WORDS_AWAITED_MS - 1);
+    sound.sign();
+    scheduler.advanceBy(WORDS_AWAITED_MS - 1);
+    expect(sound.waiting(), 'put off by a sign').toBe(true);
+    scheduler.advanceBy(1);
+    expect(sound.waiting(), 'the caller was asked').toBe(false);
+    sound.questionEnded();
+    sound.stop();
+    expect(sound.waiting(), 'words came').toBe(false);
+  });
+
   it('[F04] the next question that a sound ends is waited for anew', () => {
     const { scheduler, sound, asked } = rig();
     sound.questionEnded();

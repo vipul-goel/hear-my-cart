@@ -1,9 +1,5 @@
-import {
-  CallHandleSchema,
-  CallSidSchema,
-  type InputMode,
-  type Sku,
-} from '@hear-my-cart/contracts';
+import { CallHandleSchema, CallSidSchema, type InputMode, type Sku } from '@hear-my-cart/contracts';
+import type { Catalog } from '@hear-my-cart/domain/catalog';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { afterEach, expect } from 'vitest';
 
@@ -51,6 +47,7 @@ import { CALLER_OFF, CALLER_ON } from '../../session/playback/test-support.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
+import { createAlertsDialog } from '../alerts/index.js';
 import { yesNo } from '../spoken/index.js';
 import type { DialogDeps, Resolution, Resolver } from '../types.js';
 import { estimatedSpeakingMs } from '../welcome/index.js';
@@ -120,10 +117,17 @@ export interface ConversationHarnessOptions {
    * solo dialog asks. Default: nothing, so that the demo has its whole bill from the start.
    */
   readonly toScan?: readonly Sku[];
+  /** The catalog of the store. Default: the bundled demo catalog. */
+  readonly catalog?: Catalog;
   /** The code the facades accept and the lane it reserves. Default: no code is accepted. */
   readonly pairing?: { readonly code: string; readonly lane: string };
   /** The configuration's environment. Default: none, so every value is its default. */
   readonly env?: Record<string, string>;
+  /**
+   * True for a call that reads the bill by itself, as every real call does. Default: false, so that a
+   * test of anything else hears no line of it (`withoutReading`).
+   */
+  readonly reads?: boolean;
   /** Builds the dialog modules from the real ones. Default: the real ones as they are. */
   readonly parts?: (real: ConversationParts, deps: DialogDeps) => ConversationParts;
   /** Builds the whole call flow instead. Default: the conversation over the traced modules. */
@@ -294,13 +298,27 @@ export function traced<T extends object>(name: string, target: T, trace: string[
 }
 
 /**
+ * The parts of a call that reads nothing of the bill by itself, as a conversation without that part
+ * is: its first line says what to ask, and the alerts work.
+ */
+export function withoutReading(parts: ConversationParts, deps: DialogDeps): ConversationParts {
+  const { reading, ...others } = parts;
+  return reading === undefined ? parts : { ...others, alerts: createAlertsDialog(deps) };
+}
+
+/** The same, of the parts that every call is built with: for a test of something else. */
+export const partsWithoutReading = (deps: DialogDeps): ConversationParts =>
+  withoutReading(conversationParts(deps), deps);
+
+/**
  * The seven dialog modules of a conversation, traced. The key places, shared with the pause dialog,
- * the pairing and outcomes dialogs and the notice listeners are passed on as they are, untraced: a
- * trace lists the calls into the seven modules only, and the others are followed by what the call
- * says.
+ * the pairing and outcomes dialogs, the reading of the bill and the notice listeners are passed on as
+ * they are, untraced: a trace lists the calls into the seven modules only, and the others are followed
+ * by what the call says.
  */
 export function tracedParts(parts: ConversationParts, trace: string[]): ConversationParts {
   return {
+    ...(parts.reading === undefined ? {} : { reading: parts.reading }),
     welcome: traced('welcome', parts.welcome, trace),
     resolver: traced('resolver', parts.resolver, trace),
     draft: traced('draft', parts.draft, trace),
@@ -347,7 +365,7 @@ function recordingView(
   afreshThrows: () => boolean,
   startsAfresh: (tellSession: () => void) => void,
 ): FlowSession {
-  const { sayAside } = inner.speech;
+  const { sayAside, aheadOfReading } = inner.speech;
   const input: FlowSession['input'] = Object.freeze({
     ...inner.input,
     speechStartsAfresh: () => {
@@ -367,6 +385,7 @@ function recordingView(
     waiting: (): number => inner.speech.waiting(),
     // An aside is no utterance of the conversation, so it is not among those recorded.
     ...(sayAside === undefined ? {} : { sayAside }),
+    ...(aheadOfReading === undefined ? {} : { aheadOfReading }),
     cutUnheard: (id: UtteranceId): boolean => inner.speech.cutUnheard?.(id) === true,
     askedBackLast: (): boolean => inner.speech.askedBackLast?.() === true,
   });
@@ -420,6 +439,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     lines: options.lines ?? SAMPLE_LINES,
     start: options.start ?? 'unpaired',
     ...(options.toScan === undefined ? {} : { toScan: options.toScan }),
+    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
     ...(options.pairing === undefined ? {} : { pairing: options.pairing }),
   });
   const trace: string[] = [];
@@ -534,7 +554,8 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
   const build =
     options.flow ??
     ((built: DialogDeps): CallFlow => {
-      const real = conversationParts(built);
+      const whole = conversationParts(built);
+      const real = options.reads === true ? whole : withoutReading(whole, built);
       const parts = options.parts === undefined ? real : options.parts(real, built);
       return createConversationFlow(built, tracedParts(parts, trace));
     });
@@ -576,6 +597,9 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
       inner.callerActive?.(viewOf(target));
     },
     lineSent: (words) => inner.lineSent?.(words) ?? (() => undefined),
+    linesCut(cut, target) {
+      inner.linesCut?.(cut, viewOf(target));
+    },
     ended(source, target) {
       inner.ended(source, viewOf(target));
     },

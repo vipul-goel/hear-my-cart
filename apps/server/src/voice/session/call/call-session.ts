@@ -10,6 +10,7 @@ import {
 } from '../../twilio/types.js';
 import { logViewOf, speechEventOf } from '../../twilio/messages/index.js';
 import { createGate } from '../gate/index.js';
+import { createCallerSpeech } from '../playback/index.js';
 import { createSpeechQueue, type FinalPrompt } from '../queue/index.js';
 import { createInputModes, createTurnSerialiser } from '../turns/index.js';
 import {
@@ -33,6 +34,7 @@ import {
   type GateKeyResult,
   type InputModes,
   type InterruptionSignal,
+  type LinesCutBy,
   type PendingAnswerResult,
   type PlaybackAnswer,
   type PlaybackTracker,
@@ -105,12 +107,21 @@ import { createUnheardSpeech } from './unheard.js';
  * On a call that has a judge the session also notices when nobody has spoken for a while with a
  * confirmation pending, and tells the gate (silence.ts).
  *
- * One answer of the tracker reaches a flow that asks for it (`CallFlow.lineSent`): that an
- * utterance has finished. The flow is told it once, after the queue and the gate have heard the
- * change from the tracker themselves, and it is a report only: it does nothing to the gate, the
- * turns, the queue or the log. On a phone call only the event tracker gives that answer; the
- * fail-closed tracker, the default, never does. As the socket takes an utterance, such a flow is
- * told its words, so that it knows a line of its own from any other.
+ * Two answers of the tracker reach a flow that asks for them: that an utterance has finished
+ * (`CallFlow.lineSent`), and that it was cut off (`CallFlow.linesCut`). The flow is told each once,
+ * after the queue and the gate have heard the change from the tracker themselves, and it is a report
+ * only: it does nothing to the gate, the turns, the queue or the log. On a phone call only the event
+ * tracker gives those answers; the fail-closed tracker, the default, never does. As the socket takes
+ * an utterance, such a flow is told its words, so that it knows a line of its own from any other.
+ *
+ * `linesCut` also reports what an `interrupt` or an `error` of the platform was about, whatever the
+ * tracker says. For an `interrupt` those are the utterances whose end was not reported, or, when a key
+ * cut the speech off, those of them that were sent before the key; for an `error` it is the one that
+ * was sent last, asides and the gate's own left out. So a flow learns on every tracker that a line of
+ * its own may not have been heard. It is told after everything else that the message does.
+ *
+ * A line of the reading of the bill is sent only while the gate has nothing pending. The queue asks
+ * the gate for that itself, and the session tells it when a confirmation is over.
  *
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
  * reaches its basket. A caller utterance that ends after that is handed to the flow marked
@@ -130,7 +141,9 @@ import { createUnheardSpeech } from './unheard.js';
  * (key-cut.ts).
  *
  * A flow can ask whether an utterance was cut off by the caller's voice before any of it was heard
- * (`FlowSpeechQueue.cutUnheard`, unheard.ts). The answer is a report only, like the one above.
+ * (`FlowSpeechQueue.cutUnheard`, unheard.ts), and whether the caller is speaking now, by the
+ * platform's events (`InputModes.callerSpeaking`, playback/caller-speech.ts). Each answer is a report
+ * only, like the ones above.
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
@@ -144,8 +157,8 @@ export const ERRORS_FOR_FEED_LOSS = 3;
 
 /**
  * How many of the utterances sent last the session can tell the flow of as finished
- * (`CallFlow.lineSent`). The ones before them are let go, so that a call whose tracker never answers
- * `finished` keeps no more than these.
+ * (`CallFlow.lineSent`) or as cut off (`CallFlow.linesCut`). The ones before them are let go, so that
+ * a call whose tracker never answers `finished` keeps no more than these.
  */
 export const SENDS_AWAITED = 32;
 
@@ -192,6 +205,7 @@ type FlowStep =
   | 'callerActive'
   | 'lineSent'
   | 'lineFinished'
+  | 'linesCut'
   | 'ended';
 
 export const createCallSession: CreateCallSession = (deps) => {
@@ -244,7 +258,10 @@ export const createCallSession: CreateCallSession = (deps) => {
   /** When nobody speaks while a question waits; null on a call whose spoken answers do not count. */
   let silence: Silence | null = null;
 
-  /** What to call once each utterance has finished (`CallFlow.lineSent`), the oldest send first. */
+  /**
+   * What to call once each utterance has finished (`CallFlow.lineSent`), the oldest send first: the
+   * utterances whose end the flow was told nothing of.
+   */
   const awaited = new Map<UtteranceId, () => void>();
 
   /**
@@ -266,11 +283,32 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   /**
+   * Tells a flow that asks for it that these lines of the call were cut off or refused
+   * (`CallFlow.linesCut`), in its turn and not once the call is over. Nothing is told when there are
+   * none.
+   */
+  const reportLines = (by: LinesCutBy, lines: readonly (() => void)[]): void => {
+    if (typeof flow.linesCut !== 'function' || lines.length === 0) return;
+    const cut = Object.freeze({ by, lines: Object.freeze([...lines]) });
+    toFlow('linesCut', (target) => {
+      if (!closed) flow.linesCut?.(cut, target);
+    });
+  };
+
+  /** The same, of the utterances that this holds for among those whose end was not reported. */
+  const reportCut = (by: LinesCutBy, isCut: (id: UtteranceId) => boolean = () => true): void => {
+    reportLines(
+      by,
+      [...awaited].flatMap(([id, line]) => (isCut(id) ? [line] : [])),
+    );
+  };
+
+  /**
    * The tracker's answer for an utterance may have changed. `finished` is told to the flow once, in
    * its turn, and not once the call is over, also when the call ended while this waited for it. That
-   * the tracker takes it back later is not told. After `interrupted` the utterance is never told. An
-   * answer that cannot be read changes nothing: the tracker is no part of the session, and the flow
-   * goes on as if nothing had been reported.
+   * the tracker takes it back later is not told. `interrupted` is told as `CallFlow.linesCut`, and
+   * after it nothing more of the utterance. An answer that cannot be read changes nothing: the
+   * tracker is no part of the session, and the flow goes on as if nothing had been reported.
    */
   const playbackChanged = (id: UtteranceId): void => {
     const finished = awaited.get(id);
@@ -284,7 +322,10 @@ export const createCallSession: CreateCallSession = (deps) => {
     if (answer === 'finished') silence?.finished(id);
     if (finished === undefined || (answer !== 'finished' && answer !== 'interrupted')) return;
     awaited.delete(id);
-    if (answer === 'interrupted') return;
+    if (answer === 'interrupted') {
+      reportLines('playback', [finished]);
+      return;
+    }
     toFlow('lineFinished', () => {
       if (!closed) finished();
     });
@@ -300,6 +341,8 @@ export const createCallSession: CreateCallSession = (deps) => {
    * sending of a question that the flow has asked back.
    */
   const openSpeech = createOpenSpeech({ clock, guardMs: deps.timing.consentGuardMs });
+  /** Whether the caller is speaking now, by the platform's events alone, for the flow to ask. */
+  const callerSpeech = createCallerSpeech(clock);
 
   /**
    * The call's tracker as the speech queue is handed it: the tracker itself in every part, but that
@@ -331,6 +374,11 @@ export const createCallSession: CreateCallSession = (deps) => {
     logger: deps.logger,
     coalesceMs: deps.timing.coalesceMs,
     quietMs: deps.timing.alertQuietMs,
+    // Asked only as something is about to be sent, when the gate below has long been built.
+    confirmationWaits: () => gate.pending() !== null,
+    refused: (id) => {
+      reportCut('refused', (sent) => sent === id);
+    },
     metrics: deps.metrics,
   });
 
@@ -432,6 +480,7 @@ export const createCallSession: CreateCallSession = (deps) => {
               flow.consented(confirmation, target);
             });
           });
+          queue.confirmationOver();
         },
         ended: (confirmation: Confirmation, reason: ConfirmationEndReason) => {
           silence?.stop();
@@ -446,6 +495,7 @@ export const createCallSession: CreateCallSession = (deps) => {
               flow.confirmationEnded(confirmation, reason, target);
             });
           });
+          queue.confirmationOver();
         },
       },
     },
@@ -532,6 +582,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     repeat: (): UtteranceId | null => queue.repeat(),
     cancel: (id: UtteranceId): boolean => queue.cancel(id),
     waiting: (): number => queue.waiting(),
+    aheadOfReading: (): boolean => queue.aheadOfReading(),
   });
 
   /**
@@ -559,7 +610,7 @@ export const createCallSession: CreateCallSession = (deps) => {
   /**
    * What the flow sees of the playback tracker: the shapes it recorded. The tracker itself stays
    * with the session, so a flow can neither feed it evidence nor read its answers. That an utterance
-   * has finished is told to the flow (`playbackChanged`), and no other answer is.
+   * has finished, or was cut off, is told to the flow (`playbackChanged`), and no other answer is.
    */
   const playbackView: FlowPlaybackView = Object.freeze({
     observedShapes: (): readonly ObservedShape[] => tracker.observedShapes(),
@@ -576,6 +627,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     speechStartsAfresh: () => {
       openSpeech.startsAfresh();
     },
+    callerSpeaking: () => callerSpeech.speaking(),
   });
 
   const sendInterruptibility = (): void => {
@@ -804,6 +856,7 @@ export const createCallSession: CreateCallSession = (deps) => {
       // as every key is.
       if (lastOfGate === null || sentBeforeKey(lastOfGate)) gate.interrupted('speaking');
       queue.callerInterrupted(sentBeforeKey);
+      reportCut('key', sentBeforeKey);
       return;
     }
     // The caller has started to speak, paused or not; the end of the utterance is not known yet. Nor
@@ -814,6 +867,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     turns.invalidate('interruption');
     queue.callerInterrupted();
     silence?.caller('interruption');
+    reportCut('voice');
     reportCallerActive();
   };
 
@@ -864,6 +918,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     observe(message);
     keyCuts.observe(message);
     unheard.observe(message);
+    callerSpeech.observe(message);
     if (message.type !== 'error') errorsInRow = 0;
     switch (message.type) {
       case 'dtmf':

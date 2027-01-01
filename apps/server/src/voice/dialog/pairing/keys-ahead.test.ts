@@ -13,8 +13,12 @@ import type {
 } from '../../session/types.js';
 import { welcomeChoices } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
-import { conversationParts, createConversationFlow } from '../controller/index.js';
-import { conversationHarness, type ConversationHarness } from '../controller/test-support.js';
+import { createConversationFlow } from '../controller/index.js';
+import {
+  conversationHarness,
+  partsWithoutReading,
+  type ConversationHarness,
+} from '../controller/test-support.js';
 import type { DialogDeps } from '../types.js';
 
 /*
@@ -22,7 +26,8 @@ import type { DialogDeps } from '../types.js';
  * docs/EDGE_CASES.md, EC-PAIR-12 to EC-PAIR-14, EC-PAIR-18 and EC-PAIR-35), through the real
  * conversation, its real pairing dialog and a real speech queue, over fake facades of a call that
  * has not paired. The queue sends on a timer of the fake scheduler, so what is pressed with no
- * `settle` in between is handled before anything queued for it was sent.
+ * `settle` in between is handled before anything queued for it was sent. The calls end their part
+ * here with the link: they read nothing of the bill by themselves.
  *
  * The caller always hears the store and the lane before the call is connected, and hears them once.
  * They are not said once the call is on its way back to the welcome. Then the same with a speech
@@ -172,7 +177,7 @@ async function inCodeEntry({ faults = {}, rejectFails = false }: CallOptions = {
           },
         },
       };
-      return overFailingQueue(createConversationFlow(own, conversationParts(own)), faults);
+      return overFailingQueue(createConversationFlow(own, partsWithoutReading(own)), faults);
     },
   });
   const [fakes] = built;

@@ -6,6 +6,7 @@ import { FRAMES, YES_COUNTS_MS, type Reported } from '../staffed/t06-yes-by-time
 import { Playing } from '../staffed/t06-yes-over-message-support.js';
 import {
   ASK_ANOTHER,
+  DEMO_READ,
   HOW_MANY_COFFEES,
   ITEMS,
   NUMBER_A,
@@ -13,6 +14,7 @@ import {
   RECEIVED,
   RICE_DISCOUNT,
   SAMPLE,
+  SCANNED,
   SENDING,
   TWO_COFFEES,
   amountsIn,
@@ -25,7 +27,6 @@ import {
   riceDiscountApplied,
   scriptCoffeeQuestion,
   totalLine,
-  untilScanned,
   type Caller,
   type SpokenRequest,
   type WatchedDemo,
@@ -47,6 +48,8 @@ import { reviewsOf } from './spoken-support.js';
 const TOTAL = 'What is my total?';
 /** The review begins by itself and its outcome is said within this long. */
 const REVIEW_WITHIN_MS = 45_000;
+/** By then every item was scanned and read, and the total after them. */
+const SCANNED_WITHIN_MS = 90_000;
 const STEP_MS = 250;
 const MOST_ROUNDS = 400;
 
@@ -71,7 +74,25 @@ const passOf =
   (ms: number): Promise<void> =>
     world.pass(ms);
 
-/** From the welcome to the last scan of the demo, with every line heard to its end. */
+/**
+ * The caller stays quiet while the items are scanned one by one, and hears each of them read, and the
+ * total after them, played as they come. Gives what was read.
+ */
+async function hearTheScans(world: World, caller: Caller): Promise<string[]> {
+  const from = world.now();
+  const read = caller.read();
+  while (read.at(-1) !== DEMO_READ.at(-1)) {
+    if (world.now() - from > SCANNED_WITHIN_MS) throw new Error(`Read so far: ${read.join(' ')}`);
+    if (caller.relay.unheard().length > 0) await caller.relay.playOut({ pass: passOf(world) });
+    else await world.pass(STEP_MS);
+    read.push(...caller.read());
+  }
+  await caller.relay.playOut({ pass: passOf(world) });
+  await world.settle();
+  return read;
+}
+
+/** From the welcome to the last scan of the demo and the total, with every line heard to its end. */
 async function startBySpeech(reported: Reported): Promise<Demo> {
   const shop = await openShop({}, { tracker: 'event' });
   const { world } = shop;
@@ -82,9 +103,12 @@ async function startBySpeech(reported: Reported): Promise<Demo> {
   await caller.relay.playOut({ pass: passOf(world) });
   expectDemoStarted(await speakUp(world, caller, 'The demo.'));
   await caller.relay.playOut({ pass: passOf(world) });
-  await untilScanned(shop, caller);
+  expect(await hearTheScans(world, caller), 'the bill, read by itself').toEqual(DEMO_READ);
+  const demo = shop.demoOf(caller);
+  expect(demo.scans, 'the whole list, in order').toEqual(SCANNED);
+  expect(demo.bill()?.totalPaise).toBe(SAMPLE);
   expect(caller.heard(), 'nothing more by itself').toEqual([]);
-  return { world, caller, demo: shop.demoOf(caller), playing };
+  return { world, caller, demo, playing };
 }
 
 /** The caller asks for a change, and hears it read back to the end of the message. */
@@ -208,13 +232,14 @@ describe.each(WAYS)('[T06] a solo demo by voice on the event tracker, %s reporte
     expect(sentOf(caller), 'each sent once').toBe(2);
     expect(received(world, caller, 'dtmf'), 'keys pressed').toBe(0);
     expectNoKey(caller.lines(), 'no line names a key');
-    expect(amountsIn(caller.lines())).toEqual([
+    expect(amountsIn(caller.said())).toEqual([
       'one thousand one hundred forty rupees',
       'nine hundred rupees',
       'forty rupees',
       'eight hundred sixty rupees',
       'eight hundred sixty rupees',
     ]);
+    expect(caller.read(), 'nothing that was told so is read as well').toEqual([]);
   });
 
   it('[T02][T06] a yes straight after the message, with its words 1.55 seconds after the end: it is sent once when the end of the question is known, and otherwise the caller hears that it came too early and the question again, and the next yes is sent once', async () => {

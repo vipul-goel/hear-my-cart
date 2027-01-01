@@ -17,6 +17,7 @@ import {
   endBlocked,
   expectOutcomeOnce,
   expectUntouched,
+  hearUntilSilent,
   markLane,
   noLongerReady,
   openTwoLanes,
@@ -71,12 +72,15 @@ async function sendOneCoffee({ world, a }: Shop) {
   return card;
 }
 
-/** What is playing is heard out, half a minute passes, and nothing is said or changed by itself. */
+/**
+ * What is playing is heard out, half a minute passes, and nothing is said or changed by itself, but
+ * for what is read of the bill.
+ */
 async function expectNothingLater({ world, a }: Shop): Promise<void> {
   const { caller, cashier } = a;
   const bill = cashier.bill();
   const cards = cashier.cards();
-  await caller.hearOut();
+  await hearUntilSilent(world, caller);
   await world.pass(30_000);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
   expect(caller.ended(), 'the call goes on').toBe(false);
@@ -134,9 +138,9 @@ describe('[T11] End pressed to complete the checkout, behind an edit', () => {
     expect([edit.result(), pressed.result()]).toEqual([APPLIED, STALE_VERSION]);
     expect(caller.heard()).toEqual([reviewWithdrawn(90_000)]);
     expect(cashier.bill()).toMatchObject({ state: 'SCANNING', totalPaise: 90_000 });
-    await expectNothingLater(shop);
+    // Pressed over it: the coffee is read after it, and is what 7 says from then on.
     expect(await caller.press('7'), 'the call is still linked').toEqual([noLongerReady(90_000)]);
-    await caller.hearOut();
+    await expectNothingLater(shop);
 
     await markReady(shop, 90_000);
     await expectEndSays(shop, CHECKOUT_COMPLETED);

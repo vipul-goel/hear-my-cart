@@ -16,7 +16,7 @@ import {
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { conversationParts, createConversationFlow } from '../controller/index.js';
 import { conversationHarness, type ConversationHarness } from '../controller/test-support.js';
-import { CONNECTED } from '../controller/words.js';
+import { CONNECTED_ALONE } from '../controller/words.js';
 import type { DialogDeps } from '../types.js';
 import { CODE_NOT_ACCEPTED, CODE_NOT_ACCEPTED_OR_TYPE, CODE_PROMPT } from './test-support.js';
 
@@ -57,7 +57,7 @@ const callsOfThisTest: PairingCall[] = [];
 afterEach(() => {
   for (const { h } of callsOfThisTest.splice(0)) {
     const said = h.said();
-    const linked = said.indexOf(CONNECTED);
+    const linked = said.indexOf(CONNECTED_ALONE);
     const beforeTheLink = linked === -1 ? said : said.slice(0, linked);
     expect(
       beforeTheLink.filter((line) => BASKET_WORDS.test(line)),
@@ -151,8 +151,8 @@ async function intoWait(call: PairingCall): Promise<void> {
 }
 
 describe('[F01] the staffed path of a phone call', () => {
-  it('[F01] a whole call: 2, the code with speech amid its digits, the readback, 1, the wait, then the cashier’s accept, and only then "Connected. Ask about your bill, for example, what is my total."', async () => {
-    expect(CONNECTED).toBe('Connected. Ask about your bill, for example, what is my total.');
+  it('[F01] a whole call: 2, the code with speech amid its digits, the readback, 1, the wait, then the cashier’s accept, and only then "Connected." and the items on the bill', async () => {
+    expect(CONNECTED_ALONE).toBe('Connected.');
     const call = newCall();
     const { h, fakes } = call;
     await intoCodeEntry(call);
@@ -179,7 +179,7 @@ describe('[F01] the staffed path of a phone call', () => {
     expect(h.inputMode(), 'the input in the wait').toBe('menu');
 
     fakes.pairing.accept();
-    expect(await heard(h), 'said as the cashier accepts').toEqual([CONNECTED]);
+    expect(await heard(h), 'said as the cashier accepts').toEqual([CONNECTED_ALONE]);
     expect(h.inputMode(), 'the input once linked').toBe('conversation');
     expect(lookups(fakes), 'codes looked up').toEqual([CODE]);
     expect(pairingSteps(fakes), 'pairing steps').toEqual([
@@ -187,6 +187,9 @@ describe('[F01] the staffed path of a phone call', () => {
       'session.confirmLane',
     ]);
     expect(h.types(), 'messages sent').not.toContain('end');
+    expect((await heard(h, 60_000)).join(' '), 'the bill, which nobody asked for').toMatch(
+      /^Instant coffee.*Rice.*Bread.*Tea.*Your current total is one thousand one hundred forty rupees\./u,
+    );
   });
 
   it('[F01] an accept announced before the shopper’s 1, or while the standing is not linked, links nothing and says nothing; the link comes only from the cashier’s accept after 1', async () => {
@@ -204,7 +207,7 @@ describe('[F01] the staffed path of a phone call', () => {
     expect(h.inputMode(), 'the input, still in the wait').toBe('menu');
 
     fakes.pairing.accept();
-    expect(await heard(h), 'said as the cashier accepts').toEqual([CONNECTED]);
+    expect(await heard(h), 'said as the cashier accepts').toEqual([CONNECTED_ALONE]);
     expect(h.inputMode(), 'the input once linked').toBe('conversation');
   });
 

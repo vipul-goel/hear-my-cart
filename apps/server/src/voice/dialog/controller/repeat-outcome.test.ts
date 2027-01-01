@@ -9,7 +9,7 @@ import { MENU_LEFT } from '../guided/index.js';
 import type { OutcomeAnnouncement } from '../outcomes/index.js';
 import { SPEECH_PAUSED } from '../pause/words.js';
 import type { CallMode, DialogDeps, Resolution } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import {
   AFTER_MS,
   BREAD,
@@ -67,6 +67,7 @@ import type { NoticeListener } from './notice-listeners.js';
 import {
   QUIET_MS,
   conversationHarness,
+  partsWithoutReading,
   soloCall,
   staffedCall,
   type ConversationHarness,
@@ -901,7 +902,7 @@ async function sentWithNoAnswer(): Promise<HarnessCall> {
   const h = conversationHarness({
     start: 'linked',
     flow: (deps) =>
-      queueLosing(createConversationFlow(deps, { ...conversationParts(deps), resolver }), queue),
+      queueLosing(createConversationFlow(deps, { ...partsWithoutReading(deps), resolver }), queue),
   });
   expect(await saidWithin(h, 0), 'what is said as the call starts').toEqual([]);
   queue.next = { taken: false, throws: false };
@@ -960,7 +961,7 @@ async function callWithRequests(mode: CallMode): Promise<UnreadableCall> {
         },
       };
       const read: DialogDeps = { ...deps, facades: { ...deps.facades, request } };
-      return createConversationFlow(read, { ...conversationParts(read), resolver });
+      return createConversationFlow(read, { ...partsWithoutReading(read), resolver });
     },
   };
   const h = mode === 'solo' ? await soloCall(options) : await staffedCall(options);

@@ -21,6 +21,7 @@ import {
   type LaneEndReason,
 } from '../../templates/outcomes/index.js';
 import { SOLO_RECEIVED_BEFORE, requestStatusAnswer } from '../../templates/query/index.js';
+import { READ_EVERY_ITEM, readyWords } from '../../templates/reading/index.js';
 import { APPROVED_WAITING } from '../controller/words.js';
 import { lineChangeKey } from '../types.js';
 import type {
@@ -59,11 +60,17 @@ export type {
  *   6 for its status." while speech is paused as it is sent, is for the `linked` place, where the
  *   status can be had.
  * - Ready: the review total, one line at the `answer` priority, so that 7 says it again, worded
- *   from the bill as it is then; its last sentence, "Say repeat to hear it again.", or "Press 7 to
- *   hear it again." while speech is paused as it is sent, is for the `linked` place, and is not
- *   said once the lane or the checkout has ended, as a repeat does nothing once the call ends. An
- *   edit after Ready: one `outcome` line, that the earlier review total no longer stands,
- *   with the total now, but for a total that the next line gives (below).
+ *   from the bill as it is then. On a call that reads its bill by itself, as every call does, it says
+ *   how many items and units are on the bill, what was taken off, and the total (`readyWords`), and
+ *   its last sentence is the question "Shall I read every item?" while a yes would be taken up as it
+ *   is sent (`mayAsk`), and otherwise "Press 7 to hear it again.", as while speech is paused. When a
+ *   yes would be taken up but there is no item to read out, as from a view that is not available, and
+ *   on a call that does not read its bill, it gives the total alone, or why there is none, and its last
+ *   sentence is "Say repeat to hear it again.", or the key while speech is paused as it is sent.
+ *   The last sentence is for the `linked` place, and is not said once the lane or the checkout has
+ *   ended, as nothing is said again or read out once the call ends. An edit after Ready: one
+ *   `outcome` line, that the earlier review total no longer stands, with the total now, but for a
+ *   total that the next line gives (below).
  * - End from READY: the closing words at the `answer` priority, then the call ends.
  * - The end of the lane: when the request open as the lane ends was approved and the register has
  *   not confirmed the change, first an `outcome` line that says so, naming its item; then the words
@@ -270,21 +277,31 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   }
 
   /**
-   * A line worded from the view, with the answer to the total in it: it states the total when that
-   * answer does (`statedFrom`), so not while the store's prices or discounts are incomplete.
+   * The review total, worded from the view as it is sent (see the header). It states what its words
+   * give of the bill: the total alone, on a call that does not read the bill and when there is no item
+   * to read out, when the answer to the total states it (`statedFrom`), so not while the store's
+   * prices or discounts are incomplete.
    */
-  function totalLine(
-    line: Pick<OutcomeLine, 'priority' | 'place'>,
-    worded: (view: BasketView, keyed: boolean, paused: boolean) => string,
-  ): OutcomeLine {
-    let shown = NO_BILL;
+  function reviewTotalLine(): OutcomeLine {
+    let states: readonly Question[] = [];
     return {
-      ...line,
-      render: (keyed, view, paused) => {
-        shown = view();
-        return worded(shown, keyed, paused);
+      priority: 'answer',
+      place: 'linked',
+      offersItems: true,
+      render: (keyed, view, paused, mayAsk) => {
+        const now = view();
+        // Nothing says it again once the call ends, so the last sentence is not said then.
+        const ends = keyed && !billEnded;
+        const offers = ends && mayAsk?.() === true;
+        const said = readyWords(now, offers ? 'readItems' : ends ? 'key7' : 'none');
+        if (mayAsk === undefined || (offers && !said.text.endsWith(READ_EVERY_ITEM))) {
+          states = statedFrom(now, TOTAL);
+          return reviewTotalWords(now, ends, !paused);
+        }
+        ({ states } = said);
+        return said.text;
       },
-      states: () => statedFrom(shown, TOTAL),
+      states: () => states,
     };
   }
 
@@ -374,12 +391,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
           ]);
         }
         case 'basketReady':
-          return words([
-            totalLine({ priority: 'answer', place: 'linked' }, (view, keyed, paused) =>
-              // Nothing says it again once the call ends, so the last sentence is not said then.
-              reviewTotalWords(view, keyed && !billEnded, !paused),
-            ),
-          ]);
+          return words([reviewTotalLine()]);
         case 'reviewWithdrawn':
           return words([withdrawnLine()]);
         case 'checkoutCompleted':

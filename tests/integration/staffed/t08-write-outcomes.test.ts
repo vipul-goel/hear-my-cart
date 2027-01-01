@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   APPLIED,
   APPROVED_WAITING,
+  BRISK_WORD_MS,
   ITEMS,
   NOTHING_HERE,
   NO_BREAD,
@@ -95,9 +96,11 @@ async function approve(
 
 /**
  * From the approval to the end of the wait: nothing for two seconds, then that the call waits for
- * the register, then, ten seconds after the approval, once, that it cannot confirm the change.
+ * the register, then, ten seconds after the approval, once, that it cannot confirm the change. A
+ * change that is on the bill by then is read too (F03), and a brisk voice says all of it in that time.
  */
 async function waitInVain(world: World, { cashier, caller }: Party, at: number): Promise<void> {
+  caller.wordMs = BRISK_WORD_MS;
   await world.passUntil(at + NOTICE_MS - 1);
   expect(caller.heard()).toEqual([]);
   await world.passUntil(at + NOTICE_MS);

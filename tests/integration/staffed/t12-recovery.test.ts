@@ -20,6 +20,7 @@ import {
   billNowShows,
   expectOutcomeOnce,
   expectUntouched,
+  hearUntilSilent,
   inventedItemAnswer,
   markLane,
   menuActions,
@@ -73,11 +74,9 @@ async function openCheckout(): Promise<Checkout> {
   return { world, a, other: markLane(world, b) };
 }
 
-/** What is playing is heard out, and nothing follows it. */
+/** What is playing is heard out, and nothing follows it but what is read of the bill. */
 async function expectSilence(world: World, { caller }: Party): Promise<void> {
-  const { coalesceMs, alertQuietMs } = world.config.timing;
-  await caller.hearOut();
-  await world.pass(coalesceMs + alertQuietMs);
+  await hearUntilSilent(world, caller);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
 }
 

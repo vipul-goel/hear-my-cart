@@ -1,16 +1,22 @@
 import type { RequestCard } from '@hear-my-cart/contracts';
 import { expect } from 'vitest';
 
+import { READS_NOTHING } from '../../../../apps/server/test/spec/dialog/reading-support.js';
+import type { Caller } from './caller.js';
 import { aboutItem, type ModelAnswer } from './model.js';
 import { openWorld } from './checks.js';
 import {
+  BILL_B_READ,
   BREAD_PRICE_READBACK,
   BREAD_READBACK,
   COFFEE_READBACK,
   FILTER_COFFEE_READBACK,
+  NOTHING_SCANNED,
   ON_SCREEN,
   RICE_READBACK,
+  SAMPLE_READ,
   SENDING,
+  totalLine,
 } from './words.js';
 import {
   BILL_B,
@@ -55,7 +61,10 @@ export async function openTwoLanes(options: TwoLanesOptions = {}): Promise<TwoLa
   return { world, a, b };
 }
 
-/** One more lane with one more call linked to it, its lines checked and heard out. */
+/**
+ * One more lane with one more call linked to it, its lines checked and heard out. In a world whose
+ * shoppers do so, the caller has turned the reading off after that.
+ */
 export async function openParty(
   world: World,
   number: string,
@@ -64,9 +73,53 @@ export async function openParty(
   const cashier = await world.openLane(bill);
   const caller = await world.dial(number);
   const party = await world.pair(cashier, caller);
-  await caller.hearEverythingOut();
-  expect(caller.heard(), 'nothing is said by itself after the link').toEqual([]);
+  const read = await hearBillOut(world, party);
+  if (bill === 'sample') expect(read, 'the bill, read by itself').toEqual(SAMPLE_READ);
+  if (bill === BILL_B) expect(read, 'the bill, read by itself').toEqual(BILL_B_READ);
+  expect(caller.heard(), 'nothing else is said by itself after the link').toEqual([]);
+  if (world.readsNothing) {
+    expect(await world.readNoMore(caller)).toEqual([READS_NOTHING]);
+    await caller.hearOut();
+  }
   return party;
+}
+
+/** By then the bill of every lane here has been read out, however slowly it is said. */
+const BILL_READ_MS = 90_000;
+
+/**
+ * The bill is read by itself (F03) until its total was said, or that nothing is on it, and every line
+ * is heard to its end as it comes. Gives what was read since it was last asked for.
+ */
+export async function hearBillOut(world: World, { cashier, caller }: Party): Promise<string[]> {
+  const { lines, totalPaise } = cashier.bill();
+  const last = lines.length === 0 ? NOTHING_SCANNED : totalLine(totalPaise);
+  const until = world.now() + BILL_READ_MS;
+  const read = caller.read();
+  while (read.at(-1)?.startsWith(last) !== true) {
+    if (world.now() > until) throw new Error('The bill was not read out.');
+    if (caller.playing().length > 0) await caller.hearOut();
+    else await world.pass(250);
+    read.push(...caller.read());
+  }
+  await caller.hearEverythingOut();
+  return read;
+}
+
+/**
+ * Hears out what is playing, and everything that the call reads of its bill after it, until no line
+ * has come for as long as one can be held back: an alert, or the total that follows the last change.
+ * What else the call has said meanwhile is still to be asked for with `heard`.
+ */
+export async function hearUntilSilent(world: World, caller: Caller): Promise<void> {
+  const { coalesceMs, alertQuietMs, billTotalPauseMs } = world.config.timing;
+  for (let turns = 0; turns < 20; turns += 1) {
+    const before = caller.lines().length;
+    await caller.hearOut();
+    await world.pass(Math.max(coalesceMs + alertQuietMs, billTotalPauseMs));
+    if (caller.lines().length === before) return;
+  }
+  throw new Error('The call does not stop talking.');
 }
 
 /** A request by speech: the caller's words, what the model makes of them, and the readback. */

@@ -21,6 +21,7 @@ import {
   declined,
   expectOutcomeOnce,
   expectUntouched,
+  hearUntilSilent,
   markLane,
   openTwoLanes,
   plainAnswer,
@@ -28,6 +29,7 @@ import {
   type ModelAnswer,
   type Party,
   type World,
+  type WorldOptions,
 } from './helpers/index.js';
 
 /*
@@ -66,8 +68,11 @@ interface Checkout {
 }
 
 /** Two linked lanes; lane B is marked, and nothing of what follows may reach it. */
-async function openCheckout(env: Readonly<Record<string, string>> = {}): Promise<Checkout> {
-  const { world, a, b } = await openTwoLanes({ env });
+async function openCheckout(
+  env: Readonly<Record<string, string>> = {},
+  shoppers: Pick<WorldOptions, 'readsNothing'> = {},
+): Promise<Checkout> {
+  const { world, a, b } = await openTwoLanes({ env, ...shoppers });
   world.model.whenAsked(WHAT_TOTAL, total(SLOW_MS));
   world.model.whenAsked(
     RICE_PRICE,
@@ -100,11 +105,10 @@ async function askAndWait(world: World, party: Party, words: string): Promise<vo
   await expectAfter(world, party, ONE_MOMENT_AFTER_MS, [ONE_MOMENT]);
 }
 
-/** What is playing is heard out, and nothing follows it. */
+/** What is playing is heard out, and nothing follows it but what is read of the bill. */
 async function expectSilence(world: World, { caller }: Party): Promise<void> {
-  const { coalesceMs, alertQuietMs, modelTimeoutMs } = world.config.timing;
-  await caller.hearOut();
-  await world.pass(coalesceMs + alertQuietMs + modelTimeoutMs);
+  await hearUntilSilent(world, caller);
+  await world.pass(world.config.timing.modelTimeoutMs);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
 }
 
@@ -147,7 +151,7 @@ describe('[T12] "One moment." while the model is slow', () => {
   });
 
   it('[T12] an alert that comes due while the question waits is said once, and so are "One moment." and the answer', async () => {
-    const { world, a, other } = await openCheckout();
+    const { world, a, other } = await openCheckout({}, { readsNothing: true });
     const { cashier, caller } = a;
     world.model.whenAsked(
       FOLLOW,

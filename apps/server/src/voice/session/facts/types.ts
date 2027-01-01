@@ -21,15 +21,17 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  * - `noticed`: every notice of the call's query facade, from the start of the call until it is
  *   over, in the order the facade gives them;
  * - `said`: each time a line queued through the conversation's view of the session
- *   (`dialog/controller/watched-session.ts`) is rendered to words;
+ *   (`dialog/controller/watched-session.ts`) is rendered to words. What the record gives back for a
+ *   line is called when that line is reported as finished, while the call reads every item and every
+ *   change of the bill by itself (`dialog/reading`): what changes from then on is told there;
  * - `stop`: once, as the call ends. Nothing is told after it.
  *
- * Which lines reach `said`. Every line the conversation and its dialogs queue, at any of the four
- * priorities, and every line the record itself queues. It is told each time such a line renders to
- * words, not only the first: also when 7 or a spoken repeat says it again, when an outcome that
- * was cut into is said again, when the queue sends a copy after a platform error, and when the
- * queue tries a line again that the socket refused. Nothing is told for a line that is dropped or
- * withdrawn before it is rendered, or whose rendering throws or gives no words.
+ * Which lines reach `said`. Every line the conversation and its dialogs queue, at any priority, the
+ * lines of the reading included, and every line the record itself queues. It is told each time such
+ * a line renders to words, not only the first: also when 7 or a spoken repeat says it again, when an
+ * outcome that was cut into is said again, when the queue sends a copy after a platform error, and
+ * when the queue tries a line again that the socket refused. Nothing is told for a line that is
+ * dropped or withdrawn before it is rendered, or whose rendering throws or gives no words.
  *
  * Which never do, as they do not pass through that view:
  * - the consent gate's lines: the readback of a draft, which states the quantity the draft was made
@@ -75,9 +77,9 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  * What the moment of `said` does not prove. The line has its words and is about to be handed to the
  * socket. The socket may still refuse it, or the send may fail, and then the caller never hears
  * it. If it is sent, it plays later, after what is still playing, and the caller may cut into it.
- * Neither the send nor the playback is told here, and the record cannot ask: a call flow has no
- * playback answer for any line. How long a line takes to say is an estimate
- * (`SpokenFactsDeps.speakingMs`).
+ * Neither the send nor a cut is told here, and the record cannot ask. The end of a line is told only
+ * where the call's playback tracker reports it, which the one that a phone call has by default never
+ * does. How long a line takes to say is an estimate then (`SpokenFactsDeps.speakingMs`).
  *
  * The revision of the words. The line is rendered, the questions its words answer are asked for
  * (`Utterance.states`) and `said` is called in one step, with no wait between them, inside the
@@ -164,8 +166,13 @@ export interface SpokenFacts {
    * queue when this line leaves nothing to correct, and otherwise may withdraw it and queue it
    * again, behind what was queued since and at the priority for speech paused or not as it is then.
    * A line it queues here is sent after this one.
+   *
+   * What it gives back, if anything, is called once the line was reported as finished: the caller has
+   * heard it, and every line before it is over too. What they told is corrected no more then, but for
+   * what was found to be false before. It is not called while the call leaves changes of the bill
+   * unread: a value then goes on being corrected until the estimated end of its line.
    */
-  said(line: SaidLine): void;
+  said(line: SaidLine): (() => void) | undefined | void;
   /**
    * The call is over, also one that never started: the record stops its timers. The conversation
    * calls it once, before it closes the query facade. Nothing queued from then on is said.

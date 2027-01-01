@@ -94,6 +94,7 @@ function twoSources(mode: AppMode): Record<string, string>[] {
     CODE_ENTRY_IDLE_MS: ['10001', '10002'],
     ALERT_QUIET_MS: ['1501', '1502'],
     COALESCE_MS: ['751', '752'],
+    BILL_TOTAL_PAUSE_MS: ['2001', '2002'],
     HEARTBEAT_MS: ['5001', '5002'],
     STALE_AFTER_MS: ['15001', '15002'],
     SESSION_IDLE_MS: ['1800001', '1800002'],

@@ -23,7 +23,7 @@ import { createDraftDialog } from '../draft/index.js';
 import { callCommand, yesNo } from '../spoken/index.js';
 import type { SoloDialog } from '../solo/index.js';
 import type { DialogDeps, Resolution } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import { JUST_ANSWERED_MS } from './just-answered.js';
 import {
   BREAD,
@@ -48,6 +48,7 @@ import {
 } from './key-lines-support.js';
 import {
   GUARD_MS,
+  partsWithoutReading,
   sendRemovalOfFirstItem,
   soloCall,
   staffedCall,
@@ -1641,7 +1642,7 @@ describe('[T06] a bare yes or no after a consent to withdraw that withdrew nothi
           },
         };
         const through: DialogDeps = { ...deps, facades: { ...deps.facades, request } };
-        return createConversationFlow(through, conversationParts(through));
+        return createConversationFlow(through, partsWithoutReading(through));
       },
     });
     call = h;

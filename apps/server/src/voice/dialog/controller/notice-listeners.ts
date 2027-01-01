@@ -49,8 +49,11 @@ export interface NoticeListener {
    * prove). Called inside the speech queue's send, for a listener with the method alone, from the
    * start of the call until it is over. Must not throw: one that throws is logged with fixed words,
    * nothing of the line, and the line is said as it was rendered.
+   *
+   * A listener that gives back a function has it called when the line is reported as finished, while
+   * the call reads every item and every change of the bill by itself. It must not throw either.
    */
-  said?(line: SaidLine): void;
+  said?(line: SaidLine): (() => void) | undefined | void;
   /**
    * Optional. The call is over, also one that never started: nothing is told after this. Called
    * once, after the subscription to the notices has ended and before the query facade is closed.
@@ -86,9 +89,7 @@ export function recordListener(record: SpokenFacts): NoticeListener {
     noticed: (notice: BasketNotice, session: FlowSession): void => {
       record.noticed(notice, factsSession(session));
     },
-    said: (line: SaidLine): void => {
-      record.said(line);
-    },
+    said: (line: SaidLine) => record.said(line),
     stop: (): void => {
       record.stop();
     },

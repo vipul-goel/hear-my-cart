@@ -704,6 +704,7 @@ Limits of these controls:
 | `PAIR_ACCEPT_MS` | Time the cashier has to accept a pending caller | 30000 |
 | `WELCOME_REPEAT_MS`, `CODE_ENTRY_IDLE_MS` | Silence before the welcome menu repeats; idle time before a partial code is cleared | 8000, 10000 |
 | `ALERT_QUIET_MS`, `COALESCE_MS` | Quiet window before an optional alert; window for coalescing updates | 1500, 750 |
+| `BILL_TOTAL_PAUSE_MS` | How long nothing is scanned or changed before the call says the total of the bill it has read aloud | 2000 |
 | `HEARTBEAT_MS`, `STALE_AFTER_MS` | Console heartbeat interval and staleness threshold | 5000, 15000 |
 | `SESSION_IDLE_MS`, `SESSION_WARN_MS` | Idle expiry and warning lead time | 1800000, 120000 |
 | `SOLO_END_QUIET_MS` | Quiet time before a solo call ends after the review total | 10000 |

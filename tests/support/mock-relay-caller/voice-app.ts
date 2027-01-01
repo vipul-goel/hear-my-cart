@@ -68,7 +68,8 @@ import { yesNo } from '../../../apps/server/src/voice/dialog/spoken/index.js';
  *     full conversation is not available, and the call ends.
  * With facades and the voice flow `full`, the call runs the conversation; the probe flow ignores
  * them. As in the real app, only a call of the voice flow `full` can be answered with a spoken yes or
- * no: the probe flow is confirmed by keys alone.
+ * no: the probe flow is confirmed by keys alone. The `flow` option gives each call a flow that the
+ * test builds itself, for a part of the conversation that a caller cannot reach.
  *
  * Everything else is the production wiring of the voice plugin, part for part: one call store,
  * one signature validator built from the configuration, the signed webhooks, the signed relay
@@ -135,6 +136,11 @@ export interface ScriptedVoiceAppOptions {
    * not both.
    */
   readonly wiring?: (parts: ScriptedVoiceAppParts) => VoiceWiring;
+  /**
+   * Builds the flow of each connected call from what the app has for it. Default: the configured
+   * flow, as in the real app.
+   */
+  readonly flow?: typeof createCallFlow;
 }
 
 /** What the `register` option may say. An empty object gives the register with no page. */
@@ -294,6 +300,7 @@ export async function createScriptedVoiceApp(
     return tracker;
   };
 
+  const flowOf = options.flow ?? createCallFlow;
   const connect: ConnectRelayCall = (call, port) => {
     const callLogger = logger.child({ call: call.handle });
     const tracker = trackerFor(callLogger);
@@ -310,7 +317,7 @@ export async function createScriptedVoiceApp(
       logger: callLogger,
       timing: config.timing,
       tracker,
-      flow: createCallFlow({
+      flow: flowOf({
         call: call.handle,
         config,
         logger: callLogger,

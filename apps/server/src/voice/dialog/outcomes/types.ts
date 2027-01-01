@@ -77,8 +77,22 @@ export interface OutcomeLine {
    * is, and otherwise what to say. Empty words say nothing for the line: so it is for a line about
    * a state the request has left. A line may give other words once it has been rendered, so it is
    * rendered only to send it.
+   *
+   * `mayAsk` is given on a call that reads its bill by itself, and tells whether the line may end by
+   * asking something of its own, since a yes said next would be taken up. It is asked once the view
+   * was read, as reading the view can end what waits for a yes. Left out on any other call.
    */
-  readonly render: (keyed: boolean, view: () => BasketView, paused: boolean) => string;
+  readonly render: (
+    keyed: boolean,
+    view: () => BasketView,
+    paused: boolean,
+    mayAsk?: () => boolean,
+  ) => string;
+  /**
+   * True on the review total: with `mayAsk` it can end by offering to read every item. The line is
+   * then a question of the call's own (`Utterance.asksBack`), and a yes to it reads the bill.
+   */
+  readonly offersItems?: true;
   /**
    * What the words last rendered state of the bill (`Utterance.states`), from the view that
    * rendering read: for a request's status, the review total, and the notice that the review total

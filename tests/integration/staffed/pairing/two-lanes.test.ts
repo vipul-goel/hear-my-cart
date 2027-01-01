@@ -52,6 +52,8 @@ const LANE_B = 'Lane 7356';
 const WORDS_A = 'one thousand one hundred forty rupees';
 const WORDS_B = 'two hundred sixty rupees';
 const WORDS_B2 = 'four hundred twenty rupees';
+/** What is said of lane B's items as it is marked ready: a loaf of bread and two teas. */
+const ITEMS_B2 = 'Two different items are on your bill, three units in all.';
 const CALLER_A = '+14155550101';
 const CALLER_B = '+14155550102';
 
@@ -207,8 +209,8 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
 
     // Caller A asks for the total while lane B's cashier scans tea (EC-PAIR-21), and the bus
     // delivers it to neither call. Call B was told its total a moment ago and may still be hearing
-    // it, so the scan is no routine one that stays silent (EC-SPEECH-01): the total it made stale is
-    // corrected, once, for call B alone (EC-FRESH-07).
+    // it, so the total that the scan made stale is corrected, once, for call B alone (EC-FRESH-07).
+    // That call B also reads the tea by itself is left out here, as `heard` does.
     callA.call.press('3');
     await scan(world, laneB, 'TEA');
     const { alertQuietMs, coalesceMs } = world.testApp.config.timing;
@@ -237,7 +239,7 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     ]);
     const heardB = heard(callB);
     expect(heardB).toEqual([
-      `Your basket is marked ready for checkout. Your current total is ${wordsB2}. Say repeat to hear it again.`,
+      `Your basket is marked ready for checkout. ${ITEMS_B2} Your current total is ${wordsB2}. Shall I read every item?`,
     ]);
     expect(heardB[0]).not.toContain(wordsA);
     expect(heardB[0]).not.toContain(laneA.lane);

@@ -9,6 +9,7 @@ import { registerServicesOf } from '@hear-my-cart/server/register';
 import { welcome } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { apartFromTheReading } from '../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
 import { PRODUCTION_VALUES, productionSource } from '../../support/environments.js';
 import { closeAllTestApps, type TestApp } from '../../support/harness.js';
 import {
@@ -71,8 +72,11 @@ const CALL_PATHS: readonly CallPath[] = ['staffed', 'solo'];
  */
 const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 const TOTAL_WORDS = 'one thousand one hundred forty rupees';
-/** By then the simulated cashier of a demo has scanned every item for a caller who stays quiet. */
-const SCANNED_BY_MS = 60_000;
+/**
+ * By then the simulated cashier of a demo has scanned every item for a caller who stays quiet, and each
+ * was read out, with the total. What was said at the welcome counts too: the 1 comes straight after it.
+ */
+const SCANNED_BY_MS = 120_000;
 
 afterEach(async () => {
   closeCallers();
@@ -146,6 +150,14 @@ function expectNoRelayMessageHolds(call: RelayCall, values: readonly string[]): 
   }
 }
 
+/** The handle that the app gave the call connected last. */
+function lastHandle(testApp: TestApp): string {
+  const connected = testApp.capture.records().filter(({ msg }) => msg === 'relay call connected');
+  const handle = connected.at(-1)?.call;
+  if (typeof handle !== 'string') throw new Error('The connected call has no handle.');
+  return handle;
+}
+
 interface WholeCall {
   /** The answer to the incoming-call webhook. */
   readonly answer: DialAnswer;
@@ -156,11 +168,11 @@ interface WholeCall {
  * One whole call through the real app, dialled with `from` in From (and in Caller, which the
  * platform fills the same way): the welcome, a key with no action there, caller speech, then the
  * call's path. A staffed call presses 2 and is asked for its code. A solo call presses 1 and, once the
- * items of its demo are scanned, asks for the total, presses 9 with nothing waiting and 8 for the review total; it says
- * nothing there, since speech in a demo goes to the language model. Each input is answered with at
- * least one line. Then comes the end of the call, by the number's status callback (which carries
- * From as well) or by the relay socket closing. Resolves once the relay and the register's services
- * have each torn the call down.
+ * items of its demo are scanned and read out, asks for the total, presses 9 with nothing waiting and 8
+ * for the review total; it says nothing there, since speech in a demo goes to the language model. Each
+ * input is answered with at least one line. Then comes the end of the call, by the number's status
+ * callback (which carries From as well) or by the relay socket closing. Resolves once the relay and the
+ * register's services have each torn the call down.
  */
 async function wholeCall(
   testApp: TestApp,
@@ -203,8 +215,14 @@ async function wholeCall(
     expect(call.utterances().at(-1)).toContain(CODE_PROMPT);
     expect(said).not.toContain(TOTAL_WORDS);
   } else {
-    // The total of the sample, for 3 and again for 8.
-    expect(said.split(TOTAL_WORDS)).toHaveLength(3);
+    // The total of the sample, for 3 and again for 8. The one that the call read by itself is apart.
+    const { said: answers, read } = apartFromTheReading(
+      testApp.capture.records(),
+      lastHandle(testApp),
+      call.utterances(),
+    );
+    expect(answers.join('\n').split(TOTAL_WORDS)).toHaveLength(3);
+    expect(read.at(-1)).toContain(TOTAL_WORDS);
     expect(said).not.toContain(CODE_PROMPT);
   }
 

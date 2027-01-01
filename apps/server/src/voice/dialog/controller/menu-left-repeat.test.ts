@@ -4,7 +4,7 @@ import type { Question } from '../../../services/facade.js';
 import { queryAnswer } from '../../templates/query/index.js';
 import { BILL_UNAVAILABLE, MENU_LEFT, NO_ITEMS, actionLine } from '../guided/index.js';
 import type { CallMode } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import {
   AFTER_MS,
   BREAD,
@@ -44,6 +44,7 @@ import {
 } from './menu-repeat-support.js';
 import {
   conversationHarness,
+  partsWithoutReading,
   soloCall,
   staffedCall,
   type ConversationHarness,
@@ -256,7 +257,10 @@ for (const repeat of REPEATS) {
     const h = conversationHarness({
       start: 'linked',
       flow: (deps) =>
-        queueLosing(createConversationFlow(deps, { ...conversationParts(deps), resolver }), queue),
+        queueLosing(
+          createConversationFlow(deps, { ...partsWithoutReading(deps), resolver }),
+          queue,
+        ),
     });
     expect(await saidWithin(h, 0), 'what is said as the call starts').toEqual([]);
     queue.next = { taken: false, throws: false };

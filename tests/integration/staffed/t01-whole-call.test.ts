@@ -14,12 +14,14 @@ import {
   ON_SCREEN,
   RECOVERY_PROMPT,
   RICE_DISCOUNT,
+  SAMPLE_READ,
   SENDING,
   WAITING_FOR_CASHIER,
   aboutItem,
   billNowShows,
   declined,
   expectOutcomeOnce,
+  hearBillOut,
   laneReadback,
   menuActions,
   menuItem,
@@ -228,7 +230,7 @@ describe('[T12] a whole staffed call with keys alone', () => {
       await press('1', WAITING_FOR_CASHIER);
       expect(await cashier.acceptPair()).toEqual(APPLIED);
       expect(caller.heard()).toEqual([CONNECTED]);
-      await caller.hearOut();
+      expect(await hearBillOut(world, party), 'the bill, read by itself').toEqual(SAMPLE_READ);
 
       await press('3', totalLine(114_000));
       await press('7', totalLine(114_000));

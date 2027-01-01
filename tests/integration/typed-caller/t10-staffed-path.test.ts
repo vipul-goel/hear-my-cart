@@ -9,6 +9,7 @@ import {
   CONNECTED,
   ON_SCREEN,
   RICE_READBACK,
+  SAMPLE_READ,
   SENDING,
   WAITING_FOR_CASHIER,
   billNowShows,
@@ -43,6 +44,8 @@ describe('[T10] [T11] the staffed path, typed at a terminal', () => {
     expect(await cashier.acceptPair()).toEqual(APPLIED);
     await person.sees(...agent(CONNECTED));
     expect(cashier.pairing()?.status).toBe('linked');
+    // The call reads the whole bill by itself, and then the total.
+    await person.sees(...agent(...SAMPLE_READ));
 
     // Steps 8 to 10: the question, the readback, and a 1 once it has been shown.
     await person.says(HOW_MANY, TWO_COFFEES);

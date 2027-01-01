@@ -8,6 +8,7 @@ import { TYPED_CALL_CLOSES } from './protocol.js';
 import {
   ASK_COFFEES,
   ASK_ONE_COFFEE,
+  BILL_READ_MS,
   GUARD_MS,
   WORDS,
   closeAll,
@@ -99,9 +100,10 @@ describe('[F10] the end of a typed call', () => {
     '[F10] when $name, the lane is unlinked, the call ends once and no timer of it is left',
     async ({ end, reason, close }) => {
       // The register counts a code entry for as long as the store remembers an ended call, and for the
-      // time that the sentence below takes besides, so that the timers of both run out together.
+      // time that the reading of the bill and the sentence below take besides, so that the timers of
+      // both run out together.
       const config = localConfig();
-      const windowMs = ENDED_CALL_MEMORY_MS + sentenceMs(ASK_ONE_COFFEE);
+      const windowMs = ENDED_CALL_MEMORY_MS + BILL_READ_MS + sentenceMs(ASK_ONE_COFFEE);
       const world = await startListening({
         ...config,
         rateLimit: { ...config.rateLimit, windowMs },

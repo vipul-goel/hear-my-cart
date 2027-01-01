@@ -23,10 +23,11 @@ import { agentLine, textCapture, typedInput, type TextCapture } from '../test-su
 const DEADLINE_MS = 4_000;
 
 /**
- * Longer than the simulated cashier of a solo demo needs for its five items, at one a second, once
- * the first line of the demo was shown and while nothing is typed.
+ * Longer than the simulated cashier of a solo demo needs for its five items, and the call to read
+ * each of them and then the total, once the first line of the demo was shown and while nothing is
+ * typed.
  */
-export const SCANNED_AFTER_MS = 10_000;
+export const SCANNED_AFTER_MS = 30_000;
 
 /** What the terminal prints while it shows a line of the agent, given its sentences. */
 export function shownAs(...sentences: readonly string[]): string[] {
@@ -34,6 +35,37 @@ export function shownAs(...sentences: readonly string[]): string[] {
     agentLine(index < sentences.length - 1 ? `${sentence}${MORE_MARK}` : sentence),
   );
 }
+
+/** The total of the sample bill as the call reads it by itself, with the offer that is not on it. */
+export const TOTAL_READ: readonly string[] = shownAs(
+  'Your current total is one thousand one hundred forty rupees.',
+  'Rice has an offer of forty rupees off, which is not on your bill yet.',
+  'You can ask the cashier for it.',
+);
+
+/** What a solo demo reads by itself while nothing is typed: each item as it is scanned. */
+export const SCANS_READ: readonly string[] = [
+  ...shownAs('Nothing is scanned yet.', 'I will read each item as it is scanned.'),
+  ...shownAs('Instant coffee, two hundred grams, two hundred forty rupees.'),
+  ...shownAs('Rice, five kilos, four hundred rupees.'),
+  ...shownAs('Instant coffee again.', 'Two packets now, four hundred eighty rupees.'),
+  ...shownAs('Bread, four hundred grams, one hundred rupees.'),
+  ...shownAs('Tea, two hundred fifty grams, one hundred sixty rupees.'),
+];
+
+/** The same, and the total after a pause. */
+export const DEMO_READ: readonly string[] = [...SCANS_READ, ...TOTAL_READ];
+
+/** What a call reads of the sample bill by itself, once it is linked to a lane that has it. */
+export const BILL_READ: readonly string[] = [
+  ...shownAs(
+    'Instant coffee, two packets, four hundred eighty rupees.',
+    'Rice, one bag, four hundred rupees.',
+    'Bread, one loaf, one hundred rupees.',
+  ),
+  ...shownAs('Tea, one box, one hundred sixty rupees.'),
+  ...TOTAL_READ,
+];
 
 interface CountedScheduler {
   readonly scheduler: Scheduler;
@@ -248,7 +280,8 @@ const DEMO_STARTED = agentLine('This is a solo demo, and the cashier is simulate
 
 /**
  * As `runPiped`, for a solo demo whose first typed line starts it. The pipe is slow after that line:
- * the others come all at once when the simulated cashier has scanned the whole sample.
+ * the others come all at once when the simulated cashier has scanned the whole sample, and the call
+ * has read it by itself.
  */
 export async function runPipedDemo(server: TestApp, typed: readonly string[]) {
   const input = typedInput(typed);
@@ -267,7 +300,11 @@ export async function runPipedDemo(server: TestApp, typed: readonly string[]) {
   const before = terminal.spoken().length;
   await terminal.pass(SCANNED_AFTER_MS);
   const said = terminal.spoken().slice(before);
-  if (said.length > 0) throw new Error(`Said during the scans: ${said.join(' ')}`);
+  if (said.join('\n') !== DEMO_READ.join('\n')) {
+    throw new Error(
+      `Said during the scans, in place of each item and the total: ${said.join(' ')}`,
+    );
+  }
   goOn();
   return { terminal, input, code: await terminal.finish() };
 }

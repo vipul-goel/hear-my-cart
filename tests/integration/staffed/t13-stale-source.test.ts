@@ -14,6 +14,7 @@ import {
   billNowShows,
   expectOutcomeOnce,
   expectUntouched,
+  hearUntilSilent,
   markLane,
   openTwoLanes,
   type LaneMark,
@@ -32,7 +33,7 @@ import {
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
 const TOTAL_900 = 'Your current total is nine hundred rupees.';
 const REVIEW_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
+  'Your basket is marked ready for checkout. Four different items are on your bill, five units in all. Your current total is one thousand one hundred forty rupees. Shall I read every item?';
 
 /** A number said in words or digits: a count, an amount, anything of a bill. */
 const NUMBER_SAID =
@@ -69,11 +70,9 @@ function numbersSaidSince({ caller }: Party, lines: number): string[] {
     .filter((line) => NUMBER_SAID.test(line));
 }
 
-/** What is playing is heard out, and nothing follows it. */
+/** What is playing is heard out, and nothing follows it but what is read of the bill. */
 async function expectSilence(world: World, { caller }: Party): Promise<void> {
-  const { coalesceMs, alertQuietMs } = world.config.timing;
-  await caller.hearOut();
-  await world.pass(coalesceMs + alertQuietMs);
+  await hearUntilSilent(world, caller);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
 }
 

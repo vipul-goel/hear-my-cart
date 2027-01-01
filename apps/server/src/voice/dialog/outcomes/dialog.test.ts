@@ -1334,6 +1334,166 @@ describe('[T11][F06] Ready, End and the review total', () => {
     sameEverywhere(line, [billNow(b)], TOTAL_860);
   });
 
+  describe('[F03][F06] Ready on a call that reads its bill', () => {
+    const COUNTED_1140 =
+      'Your basket is marked ready for checkout. Four different items are on your bill, five units in all. Your current total is one thousand one hundred forty rupees.';
+    const EVERY_ITEM = ' Shall I read every item?';
+
+    interface Sending {
+      readonly keyed?: boolean;
+      readonly paused?: boolean;
+      /** Whether a yes said next would be taken up. */
+      readonly mayAsk?: boolean;
+    }
+
+    function onReadingCall(line: OutcomeLine, view: BasketView, sending: Sending = {}): string {
+      const { keyed = true, paused = false, mayAsk = true } = sending;
+      return line.render(
+        keyed,
+        () => view,
+        paused,
+        () => mayAsk,
+      );
+    }
+
+    const statedNow = (line: OutcomeLine): readonly unknown[] => line.states?.() ?? [];
+
+    function readyLine(b: Bench): OutcomeLine {
+      b.fakes.register.setState('READY');
+      return only(b.dialog.heard({ kind: 'basketReady' }));
+    }
+
+    it('[F03][F06] how many items and units, the total, and the offer to read every item; it states the total, and each quantity without its item, so that no item counts as told', () => {
+      const b = bench();
+      const line = readyLine(b);
+      const view = billNow(b);
+      expect(line.offersItems).toBe(true);
+      expect(onReadingCall(line, view)).toBe(`${COUNTED_1140}${EVERY_ITEM}`);
+      expect(statedNow(line)).toEqual([
+        ...[COFFEE, RICE, BREAD, TEA].map((sku) => ({
+          field: 'quantity',
+          lineId: lineNow(b, sku).lineId,
+          unnamed: true,
+        })),
+        { field: 'total' },
+      ]);
+    });
+
+    it('[F03][F06] what was taken off is told between them, and an item that came back is not', () => {
+      const b = bench();
+      b.fakes.register.setQuantity(BREAD, 0);
+      b.fakes.register.setQuantity(TEA, 0);
+      b.fakes.register.scan(TEA);
+      const words = onReadingCall(readyLine(b), billNow(b));
+      expect(words).toMatch(/^Your basket is marked ready for checkout\. Three different items /u);
+      expect(words).toMatch(/[Bb]read.* Your current total is one thousand forty rupees\./u);
+      expect(words).not.toMatch(/tea/iu);
+      expect(words.endsWith(EVERY_ITEM)).toBe(true);
+    });
+
+    it('[F03][F06] where a yes would not be taken up: the key that says it again; without its last sentence, neither', () => {
+      const b = bench();
+      const line = readyLine(b);
+      const view = billNow(b);
+      for (const paused of [true, false]) {
+        expect(onReadingCall(line, view, { paused, mayAsk: false })).toBe(
+          `${COUNTED_1140}${REPEAT_KEY}`,
+        );
+        for (const mayAsk of [true, false]) {
+          expect(onReadingCall(line, view, { keyed: false, paused, mayAsk })).toBe(COUNTED_1140);
+        }
+      }
+    });
+
+    it('[F03][F06] whether it may ask is asked once the view was read, as reading it can end what waits for a yes', () => {
+      const b = bench();
+      const line = readyLine(b);
+      const order: string[] = [];
+      line.render(
+        true,
+        () => {
+          order.push('view');
+          return billNow(b);
+        },
+        false,
+        () => {
+          order.push('mayAsk');
+          return true;
+        },
+      );
+      expect(order).toEqual(['view', 'mayAsk']);
+    });
+
+    it('[F03][F06] scanned again since: that it is no longer marked ready, with the total now, and the offer', () => {
+      const b = bench();
+      const line = readyLine(b);
+      b.fakes.register.setQuantity(COFFEE, 1);
+      b.fakes.register.setState('SCANNING');
+      expect(onReadingCall(line, billNow(b))).toBe(
+        `Your basket is no longer marked ready. Your current total is nine hundred rupees.${EVERY_ITEM}`,
+      );
+    });
+
+    it('[T13][F03][F06] from a view that is not available nothing can be read out: why the total is unavailable, and how to hear it again', () => {
+      const b = bench();
+      const line = readyLine(b);
+      for (const [view, words] of [
+        [STALE_VIEW, READY_STALE],
+        [GAP_VIEW, READY_GAP],
+        [NO_BILL, READY_NO_BILL],
+      ] as const) {
+        expect(onReadingCall(line, view), describeView(view)).toBe(inWords(words));
+        expect(statedNow(line), describeView(view)).toEqual([]);
+        expect(onReadingCall(line, view, { paused: true, mayAsk: false })).toBe(words);
+        expect(onReadingCall(line, view, { keyed: false })).toBe(withoutKey(words, REPEAT_KEY));
+      }
+    });
+
+    it('[F03][F06] with everything taken off there is nothing to read out: how to hear it again', () => {
+      const b = bench();
+      for (const sku of [COFFEE, RICE, BREAD, TEA]) b.fakes.register.setQuantity(sku, 0);
+      const words = onReadingCall(readyLine(b), billNow(b));
+      expect(words).toMatch(/^Your basket is marked ready for checkout\. .*Say repeat/u);
+      expect(words).not.toContain('Shall I');
+    });
+
+    it('[T11][T14][F03][F06] once the lane or the checkout has ended: no offer and no key, as the call ends', () => {
+      const ends: readonly OutcomeAnnouncement[] = [
+        { kind: 'laneEnded', reason: 'laneReset' },
+        { kind: 'checkoutCompleted' },
+      ];
+      for (const end of ends) {
+        const b = bench();
+        const line = readyLine(b);
+        const ready = billNow(b);
+        b.controls.open = () => null;
+        b.dialog.heard(end);
+        expect(onReadingCall(line, ready), end.kind).toBe(COUNTED_1140);
+        expect(onReadingCall(line, STALE_VIEW), end.kind).toBe(withoutKey(READY_STALE, REPEAT_KEY));
+      }
+    });
+
+    it('[F03][F06] no other line of the dialog offers to read the items', () => {
+      const b = bench();
+      const open = record(lineNow(b, RICE), 'discountReview', 'DELIVERED');
+      b.controls.latest = () => open;
+      const others: readonly OutcomeAnnouncement[] = [
+        { kind: 'requestStatus', request: open },
+        { kind: 'receiptOutstanding', requestId: open.requestId },
+        { kind: 'approvedWaiting', requestId: open.requestId },
+        { kind: 'closeBlocked', requestId: open.requestId, action: 'ready' },
+        { kind: 'reviewWithdrawn' },
+        { kind: 'checkoutCompleted' },
+        { kind: 'laneEnded', reason: 'laneReset' },
+      ];
+      for (const announcement of others) {
+        for (const line of b.dialog.heard(announcement).lines) {
+          expect(line.offersItems, announcement.kind).toBeUndefined();
+        }
+      }
+    });
+  });
+
   it('[T11][F06] an edit after Ready: one outcome line with no key and no place, and the call stays: the earlier review total no longer stands, then the total now; no amount from a view that is not available', () => {
     const b = bench();
     b.fakes.register.setQuantity(COFFEE, 1);

@@ -1,6 +1,7 @@
 import {
   CommandIdSchema,
   RequestSchema,
+  type CallHandle,
   type Intent,
   type IntentRef,
   type Request,
@@ -21,6 +22,16 @@ import type { ScriptedPlaybackTracker, SentUtterance } from '@hear-my-cart/serve
 import { amountInWords } from '@hear-my-cart/server/voice/templates';
 import { afterEach, expect } from 'vitest';
 
+import {
+  apartFromTheReading,
+  linesOfTheReading,
+  type SaidApart,
+} from '../../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
+import {
+  BILL_READ,
+  READS_NOTHING,
+  callsThatRead,
+} from '../../../../apps/server/test/spec/dialog/reading-support.js';
 import {
   createFakeFacades,
   type FakeFacadeCall,
@@ -51,6 +62,13 @@ import {
  * facade over the sample basket: instant coffee 2, rice 1, bread 1 and tea 1. Filter coffee is in
  * the catalog only. The test then does what the register and the cashier would do, through the
  * fake's controls.
+ *
+ * The call reads its bill by itself: all of it as the demo starts, and then every change (F03). What it
+ * reads so is told apart by the log of the call, and `call.utterances()` leaves it out, since these
+ * tests are about what the call says to its caller. None of it may stand between a question and its
+ * yes, which every look at the lines checks, and the end of each test. A test of alerts is about a
+ * shopper who has turned the reading off (`readsNothing`): while every change is read, an alert
+ * about it adds nothing.
  *
  * Time moves only when a test lets it. A readback counts as played only when the test says so
  * through the call's scripted playback tracker, so a fresh 1 is a 1 pressed after the test has
@@ -371,7 +389,16 @@ export function outsideRef(context: IntentContext): IntentRef {
 
 export interface Conversation {
   readonly app: ScriptedVoiceApp;
+  /** The call. Its `utterances` leaves out what the call read of its bill by itself. */
   readonly call: RelayCall;
+  /** Every line of the call, also those that it read of its bill by itself. */
+  readonly everyLine: () => readonly string[];
+  /** What the call has read of its bill by itself. */
+  readonly read: () => readonly string[];
+  /** Turns the reading of the bill off. Null for a caller who leaves it on (`DialOptions`). */
+  readonly readNoMore: (() => void) | null;
+  /** The name of the call in the log. */
+  readonly handle: CallHandle;
   /** The facades the call runs over, and the test's controls of the register and the cashier. */
   readonly fake: FakeFacades;
   /** The call's scripted playback tracker. */
@@ -414,6 +441,11 @@ function checkConversation(conversation: Conversation): void {
     'every utterance the call sent to the model had a reply in the test',
   ).toEqual([]);
   expectEveryDraftReadBack(conversation);
+  // It fails when a line of the reading was sent between a question and its yes.
+  linesOfTheReading(conversation.app.capture.records(), conversation.handle);
+  if (conversation.readNoMore !== null) {
+    expect(conversation.read(), 'nothing is read once that is turned off').toEqual(BILL_READ);
+  }
   expectCleanLog(conversation.app.capture, [
     ...conversation.said.filter((text) => text.length > 3),
     SPOKEN_SO_FAR,
@@ -424,19 +456,26 @@ function checkConversation(conversation: Conversation): void {
   ]);
 }
 
+export interface DialOptions {
+  /** The caller turns the reading of the bill off once it was read out at the start (`startSolo`). */
+  readonly readsNothing?: boolean;
+}
+
 /**
  * Dials the test app running the full conversation, connects the relay socket and hears the
  * welcome. The call gets its own fake facades, unpaired.
  */
-export async function dialIn(): Promise<Conversation> {
-  const fakes: FakeFacades[] = [];
+export async function dialIn({ readsNothing = false }: DialOptions = {}): Promise<Conversation> {
+  const fakes: { readonly fake: FakeFacades; readonly handle: CallHandle }[] = [];
+  const reading = readsNothing ? callsThatRead() : null;
   const app = await createScriptedVoiceApp({
     env: localVoiceEnv('full'),
     facades: (handle, scheduler) => {
       const fake = createFakeFacades({ clock: scheduler, call: handle, start: 'unpaired' });
-      fakes.push(fake);
+      fakes.push({ fake, handle });
       return fake;
     },
+    ...(reading === null ? {} : { flow: reading.flow }),
   });
   apps.add(app);
   watchLog(app.capture);
@@ -448,28 +487,56 @@ export async function dialIn(): Promise<Conversation> {
   if (relayToken === undefined || relayToken === null) {
     throw new Error('The call was not answered with a relay token.');
   }
-  const call = await caller.connect();
-  await flush(call, app.scheduler);
+  const relay = await caller.connect();
+  await flush(relay, app.scheduler);
 
-  const [fake] = fakes;
+  const [made] = fakes;
   const [tracker] = app.trackers();
-  if (fake === undefined || fakes.length !== 1) {
+  if (made === undefined || fakes.length !== 1) {
     throw new Error('The connected call did not get one set of fake facades.');
   }
   if (tracker === undefined) throw new Error('The connected call has no playback tracker.');
-  const conversation: Conversation = {
+  const { fake, handle } = made;
+  const conversation = conversationOver({
     app,
-    call,
+    relay,
+    readNoMore: reading === null ? null : () => reading.reads(handle, 'nothing'),
+    handle,
     fake,
     tracker,
     model,
-    timing: app.config.timing,
     relayToken,
+  });
+  conversations.push(conversation);
+  return conversation;
+}
+
+/** A call just connected, with what the test holds of it. */
+export type ConnectedCall = Pick<
+  Conversation,
+  'app' | 'handle' | 'fake' | 'tracker' | 'model' | 'relayToken' | 'readNoMore'
+> & { readonly relay: RelayCall };
+
+/** The call as a conversation, with what it reads of its bill by itself told apart by its log. */
+export function conversationOver({ relay, ...connected }: ConnectedCall): Conversation {
+  const { app, handle } = connected;
+  let lines: SaidApart = { said: [], read: [] };
+  const apart = (): SaidApart => {
+    const all = relay.utterances();
+    if (all.length !== lines.said.length + lines.read.length) {
+      lines = apartFromTheReading(app.capture.records(), handle, all);
+    }
+    return lines;
+  };
+  return {
+    ...connected,
+    call: { ...relay, utterances: () => apart().said },
+    everyLine: () => relay.utterances(),
+    read: () => apart().read,
+    timing: app.config.timing,
     said: [],
     cutOff: new Set<string>(),
   };
-  conversations.push(conversation);
-  return conversation;
 }
 
 /**
@@ -569,7 +636,10 @@ export async function press(conversation: Conversation, keys: string): Promise<v
   await flush(conversation.call, conversation.app.scheduler);
 }
 
-/** Every utterance the caller hears while the action runs and while the call drains after it. */
+/**
+ * Every utterance the caller hears while the action runs and while the call drains after it, but for
+ * what the call reads of its bill by itself.
+ */
 export async function spokenAfter(
   conversation: Conversation,
   action: () => void | Promise<void>,
@@ -596,19 +666,37 @@ export function finishSpeech(conversation: Conversation): void {
 }
 
 /**
- * Hears the welcome out, presses 1 for the solo demo, and hears the start of the demo out. The
- * fake session facade gives the call the sample basket.
+ * Hears out what the call says as it has its bill: the start, and then the whole bill, which it reads
+ * by itself, one line at a time. After the last line there is nothing more.
+ */
+export async function hearTheBill(conversation: Conversation): Promise<void> {
+  for (let line = 0; line <= BILL_READ.length; line += 1) {
+    await drain(conversation);
+    finishSpeech(conversation);
+    await wait(conversation, 0);
+  }
+  expect(conversation.read(), 'the bill, read by itself').toEqual(BILL_READ);
+}
+
+/**
+ * Hears the welcome out, presses 1 for the solo demo, and hears the start of the demo out, with the
+ * whole bill, which the call reads by itself. The fake session facade gives the call the sample
+ * basket. A caller who wants nothing read turns the reading off then, and hears that.
  */
 export async function startSolo(conversation: Conversation): Promise<void> {
   finishSpeech(conversation);
   await press(conversation, '1');
-  await drain(conversation);
-  finishSpeech(conversation);
-  await wait(conversation, 0);
+  await hearTheBill(conversation);
   expect(
     callsOf(conversation.fake, 'session.startSolo').map((call) => call.result.ok),
     'the solo demo started',
   ).toEqual([true]);
+  const { readNoMore } = conversation;
+  if (readNoMore !== null) {
+    expect(await spokenAfter(conversation, readNoMore)).toEqual([READS_NOTHING]);
+    finishSpeech(conversation);
+    await wait(conversation, 0);
+  }
   haveSpoken.delete(conversation);
 }
 

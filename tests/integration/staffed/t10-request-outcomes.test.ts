@@ -22,6 +22,7 @@ import {
   declined,
   expectOutcomeOnce,
   expectUntouched,
+  hearUntilSilent,
   markLane,
   menuActions,
   menuItem,
@@ -108,11 +109,9 @@ async function expectToldOnce({ world, a }: Shop, line: string): Promise<void> {
   await expectSilence(world, a);
 }
 
-/** What is playing is heard out, and nothing follows it. */
+/** What is playing is heard out, and nothing follows it but what is read of the bill. */
 async function expectSilence(world: World, { caller }: Party): Promise<void> {
-  const { coalesceMs, alertQuietMs } = world.config.timing;
-  await caller.hearOut();
-  await world.pass(coalesceMs + alertQuietMs);
+  await hearUntilSilent(world, caller);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
 }
 
@@ -318,10 +317,13 @@ describe('[T10] a discount review of the rice', () => {
     const observed =
       'The cashier reviewed the rice offer. The bill shows a discount of forty rupees on rice.';
     expect(caller.heard()).toEqual([observed]);
-    await expectSilence(world, a);
     expect(cashier.card().status).toBe('REVIEWED_NO_CHANGE');
     expect(cashier.line(ITEMS.rice).discountPaise).toBe(4_000);
+    // Pressed over it: the new total is read right after it, and is what 7 says from then on.
     expect(await caller.press('7')).toEqual([observed]);
+    caller.read();
+    await expectSilence(world, a);
+    expect(caller.read(), 'the new total, read by itself').toEqual([totalLine(110_000)]);
     const unchanged = caller.lines().filter((line) => line.includes('No discount was added.'));
     expect(unchanged, 'said once, before the change').toHaveLength(1);
     expectUntouched(bystander, a);

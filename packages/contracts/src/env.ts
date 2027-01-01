@@ -27,6 +27,7 @@ export const ENV_KEYS = [
   'CODE_ENTRY_IDLE_MS',
   'ALERT_QUIET_MS',
   'COALESCE_MS',
+  'BILL_TOTAL_PAUSE_MS',
   'HEARTBEAT_MS',
   'STALE_AFTER_MS',
   'SESSION_IDLE_MS',
@@ -148,6 +149,8 @@ export const EnvSchema = z
     CODE_ENTRY_IDLE_MS: wholeNumber(1000, 120_000, 10_000),
     ALERT_QUIET_MS: wholeNumber(1, 60_000, 1500),
     COALESCE_MS: wholeNumber(1, 60_000, 750),
+    /** How long nothing is scanned or changed before the reading of the bill says the total. */
+    BILL_TOTAL_PAUSE_MS: wholeNumber(1, 60_000, 2000),
     HEARTBEAT_MS: wholeNumber(100, 600_000, 5000),
     STALE_AFTER_MS: wholeNumber(100, 3_600_000, 15_000),
     SESSION_IDLE_MS: wholeNumber(60_000, 86_400_000, 1_800_000),

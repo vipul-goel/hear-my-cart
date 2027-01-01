@@ -38,6 +38,7 @@ const DEFAULTS = {
   CODE_ENTRY_IDLE_MS: 10000,
   ALERT_QUIET_MS: 1500,
   COALESCE_MS: 750,
+  BILL_TOTAL_PAUSE_MS: 2000,
   HEARTBEAT_MS: 5000,
   STALE_AFTER_MS: 15000,
   SESSION_IDLE_MS: 1800000,
@@ -149,6 +150,18 @@ describe('environment: keys and local defaults', () => {
     expect(parsed.ok && parsed.env.PORT === 8080 && parsed.env.MODEL_TIMEOUT_MS === 2500).toBe(
       true,
     );
+  });
+
+  it('[F03] the pause before the total is 1 to 60000 milliseconds', () => {
+    for (const good of ['1', '2000', '60000']) {
+      const set = parseEnv({ BILL_TOTAL_PAUSE_MS: good });
+      expect(set.ok && set.env.BILL_TOTAL_PAUSE_MS).toBe(Number(good));
+    }
+    for (const bad of ['0', '60001']) {
+      expect(issueKeys(parseEnv({ BILL_TOTAL_PAUSE_MS: bad })), bad).toEqual([
+        'BILL_TOTAL_PAUSE_MS',
+      ]);
+    }
   });
 
   it('[T15] the number of trusted proxies is 0 to 10, and none is trusted unless it is set', () => {

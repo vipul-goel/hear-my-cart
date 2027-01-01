@@ -12,7 +12,12 @@ import {
   WORDS_HANDED_OVER_MS,
   countSpokenWords,
 } from '../../voice/session/call/certainly-after.js';
-import { shownAs, startTerminal } from './real-server/test-support.js';
+import {
+  SCANNED_AFTER_MS,
+  TOTAL_READ,
+  shownAs,
+  startTerminal,
+} from './real-server/test-support.js';
 import {
   MIN_QUIET_MS,
   PIPED_AFTER_MS,
@@ -281,6 +286,8 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
      */
     enter(answer: readonly string[]): Promise<{ readonly again: number; readonly used: number }>;
     pass(ms: number): Promise<void>;
+    /** Lets the cashier scan whatever is still to come, and the call read it, with nothing typed. */
+    untilScanned(): Promise<void>;
   }
 
   /** A person whose 1 started the demo this moment, having typed a little before it or not. */
@@ -307,6 +314,12 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
         person.begin();
       },
       pass: (ms) => terminal.pass(ms),
+      async untilScanned() {
+        await terminal.pass(SCANNED_AFTER_MS);
+        expect(terminal.spoken().join('\n'), 'the total of the whole bill').toContain(
+          TOTAL_READ.join('\n'),
+        );
+      },
       async enter(answer) {
         const before = shown(answer);
         person.type(QUESTION);
@@ -329,6 +342,7 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
       expect(await call.enter(SAY_AGAIN), String(begunAfterMs)).toEqual({ again: 1, used: 0 });
       expect(linesWith(call.server, 'intent proposal')).toBe(0);
       expect(linesWith(call.server, 'words begun before the basket were not used')).toBe(1);
+      await call.untilScanned();
       expect(await call.enter(TWO_COFFEES)).toEqual({ again: 1, used: 1 });
     }
   });
@@ -340,7 +354,7 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
     // The answer is that of the bill as it stands: nothing is scanned while the sentence is typed.
     for (const [begunAfterMs, answer] of [
       [300, NO_COFFEE],
-      [CERTAIN_MS - 50, TWO_COFFEES],
+      [CERTAIN_MS - 50, ONE_COFFEE],
     ] as const) {
       const call = await started();
       await call.pass(begunAfterMs);
@@ -356,6 +370,7 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
     call.begin();
     await call.pass(CERTAIN_MS - 1 - 300);
     expect(await call.enter(SAY_AGAIN)).toEqual({ again: 1, used: 0 });
+    await call.untilScanned();
     expect(await call.enter(TWO_COFFEES)).toEqual({ again: 1, used: 1 });
   });
 
@@ -365,6 +380,7 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
       await call.pass(ms);
       call.begin();
       expect(await call.enter(SAY_AGAIN), String(ms)).toEqual({ again: 1, used: 0 });
+      await call.untilScanned();
       expect(await call.enter(TWO_COFFEES), String(ms)).toEqual({ again: 1, used: 1 });
     }
   });

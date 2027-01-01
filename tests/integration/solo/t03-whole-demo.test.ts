@@ -289,6 +289,7 @@ describe('[T02] the start of a demo', () => {
     const lines = await keyed.press('1');
     expectDemoStarted(lines);
     expect(lines).toEqual(['This is a solo demo, and the cashier is simulated.']);
-    expect(spoken.lines().at(-1)).toBe(lines[0]);
+    // The items were scanned and read since then.
+    expect(spoken.said().at(-1)).toBe(lines[0]);
   });
 });

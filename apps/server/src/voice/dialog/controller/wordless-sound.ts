@@ -21,6 +21,8 @@ export interface WordlessSound {
   sign(): void;
   /** Words came, or a key, or the question no longer matters: nothing is awaited. */
   stop(): void;
+  /** True while words are still expected after the sound. */
+  waiting(): boolean;
 }
 
 /** `noWords` runs when nothing has come of the sound: at most once for each question ended. */
@@ -46,5 +48,6 @@ export function createWordlessSound(scheduler: Scheduler, noWords: () => void): 
       if (timer !== null) wait();
     },
     stop,
+    waiting: () => timer !== null,
   });
 }

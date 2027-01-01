@@ -38,7 +38,8 @@ async function twoDemos() {
 }
 
 /** The latest changes of a bill, without the scans of its simulated cashier. */
-const changesMade = ({ bill }: WatchedDemo) => bill().changes.filter(({ cause }) => cause !== 'scan');
+const changesMade = ({ bill }: WatchedDemo) =>
+  bill().changes.filter(({ cause }) => cause !== 'scan');
 
 /** Runs a step and shows that nothing at all was seen or heard of the demos given. */
 async function expectUntouched(
@@ -83,9 +84,9 @@ describe('[T02] two solo demos at the same time', () => {
 
     // The first request is taken back, and the rest of its list is scanned.
     await expectUntouched([second], world.settle, async () => {
-      expect(
-        (await first.demo.request.withdraw(consentToWithdraw(CALL_A, first.open()))).ok,
-      ).toBe(true);
+      expect((await first.demo.request.withdraw(consentToWithdraw(CALL_A, first.open()))).ok).toBe(
+        true,
+      );
       await world.scanAll(first);
     });
     for (const demo of demos) {

@@ -13,7 +13,7 @@ import {
 import type { World } from '../../staffed/helpers/world.js';
 import type { WatchedDemo } from './app.js';
 import type { Shop } from './shop.js';
-import { FIVE_READBACK, RECEIVED, TWO_COFFEES } from './words.js';
+import { DEMO_READ, FIVE_READBACK, RECEIVED, TWO_COFFEES } from './words.js';
 
 /*
  * The steps of a solo call. Each checks what it passes through, so that a test which uses it begins
@@ -66,32 +66,44 @@ export function expectDemoStarted(lines: readonly string[]): void {
 export const SCANNED: readonly string[] = ['COF-I', 'RIC', 'COF-I', 'BRD', 'TEA'];
 
 /**
- * By then a caller who stays quiet has the whole bill. It is long enough also for a caller who began
- * the demo in the middle of the welcome: the call allows for the time the whole welcome would take.
+ * By then a caller who stays quiet has the whole bill, each item of it read out, and its total. It is
+ * long enough also for a caller who began the demo in the middle of the welcome: the call allows for
+ * the time the whole welcome would take.
  */
-const SCANNED_BY_MS = 60_000;
+const SCANNED_BY_MS = 120_000;
 /** How closely the end of the scans is found. */
 const SCAN_STEP_MS = 250;
 
+/** What is said now is heard to its end; when nothing is, a moment passes. */
+async function listen(world: World, caller: Caller): Promise<void> {
+  if (caller.playing().length > 0) await caller.hearOut();
+  else await world.pass(SCAN_STEP_MS);
+}
+
 /**
- * The caller stays quiet while the simulated cashier scans the items one by one, as in a call, until
- * the whole sample is on the bill. Nothing is asked and no key is pressed for it. Where the demo
- * cannot be seen from behind, the time passes in which the scans are over.
+ * The caller stays quiet while the simulated cashier scans the items one by one, as in a call, and
+ * hears them read, until the whole sample is on the bill and its total was read. Nothing is asked and
+ * no key is pressed for it. Nothing is playing afterwards. Gives all that was read since it was last
+ * asked for (`Caller.read`).
  */
 export async function untilScanned(
   { world, demoOf }: Pick<Shop, 'world'> & Partial<Pick<Shop, 'demoOf'>>,
   caller: Caller,
-): Promise<void> {
-  if (demoOf === undefined) {
-    await world.pass(SCANNED_BY_MS);
-    return;
+): Promise<string[]> {
+  const until = world.now() + SCANNED_BY_MS;
+  const read = caller.read();
+  while (read.at(-1)?.startsWith(totalLine(SAMPLE)) !== true) {
+    if (world.now() > until) throw new Error('The items were not scanned and read in time.');
+    await listen(world, caller);
+    read.push(...caller.read());
   }
-  const demo = demoOf(caller);
-  for (let passed = 0; demo.bill()?.totalPaise !== SAMPLE; passed += SCAN_STEP_MS) {
-    if (passed > SCANNED_BY_MS) throw new Error('The items were not scanned in time.');
-    await world.pass(SCAN_STEP_MS);
+  await caller.hearEverythingOut();
+  if (demoOf !== undefined) {
+    const demo = demoOf(caller);
+    expect(demo.bill()?.totalPaise, 'the bill').toBe(SAMPLE);
+    expect(demo.scans, 'the whole list, in order').toEqual(SCANNED);
   }
-  expect(demo.scans, 'the whole list, in order').toEqual(SCANNED);
+  return read;
 }
 
 /**
@@ -110,21 +122,46 @@ export function expectOnlyScanned(demo: WatchedDemo): void {
 
 /**
  * The caller said before the last scan that they are finished, and heard that the rest is scanned
- * first. They stay quiet: the review total of the whole bill follows by itself, and nothing else.
+ * first. They stay quiet: the rest is read as it is scanned, and then the review total of the whole
+ * bill follows by itself, and nothing else.
  */
 export async function untilReviewTotal(world: World, caller: Caller): Promise<void> {
+  const until = world.now() + SCANNED_BY_MS;
   const said: string[] = [];
-  for (let passed = 0; said.length === 0; passed += SCAN_STEP_MS) {
-    if (passed > SCANNED_BY_MS) throw new Error('The review total did not follow in time.');
-    await world.pass(SCAN_STEP_MS);
+  while (said.length === 0) {
+    if (world.now() > until) throw new Error('The review total did not follow in time.');
+    await listen(world, caller);
     said.push(...caller.heard());
   }
   expect(said, 'the review total by itself').toEqual([reviewTotal(SAMPLE)]);
 }
 
+/** The offer at the review total to read every item is left unanswered for about this long. */
+const UNANSWERED_MS = 8_000;
+
+/**
+ * The review total of a caller who was finished before the last scan is playing. It ends by asking
+ * whether to read every item, and nobody answers. Then what this caller was not told yet is read by
+ * itself, once: the store's one offer, with the total. Gives that line, which is playing.
+ */
+export async function untilOfferRead(world: World, caller: Caller): Promise<string> {
+  const [offer = ''] = DEMO_READ.slice(-1);
+  caller.read();
+  await caller.hearOut();
+  for (let passed = 0; passed <= UNANSWERED_MS + 5_000; passed += SCAN_STEP_MS) {
+    const read = caller.read();
+    if (read.length > 0) {
+      expect(read, 'what was not told yet').toEqual([offer]);
+      return offer;
+    }
+    await world.pass(SCAN_STEP_MS);
+  }
+  throw new Error('The offer of the store was not read.');
+}
+
 /**
  * A caller dials in and presses 1. The start was heard out, the simulated cashier has scanned every
- * item, and nothing more is said by itself.
+ * item, each was read out and the total after them, and nothing more is said by itself.
  */
 export async function startDemo(
   shop: Pick<Shop, 'world'> & Partial<Pick<Shop, 'demoOf'>>,
@@ -133,8 +170,8 @@ export async function startDemo(
   const caller = await shop.world.dial(number);
   expectDemoStarted(await caller.press('1'));
   await caller.hearEverythingOut();
-  await untilScanned(shop, caller);
-  expect(caller.heard(), 'nothing more by itself').toEqual([]);
+  expect(await untilScanned(shop, caller), 'the bill, read by itself').toEqual(DEMO_READ);
+  expect(caller.heard(), 'nothing else by itself').toEqual([]);
   return caller;
 }
 

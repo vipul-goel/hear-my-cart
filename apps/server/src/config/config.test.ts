@@ -88,6 +88,7 @@ describe('[F10] local start with no secrets', () => {
       codeEntryIdleMs: 10_000,
       alertQuietMs: 1500,
       coalesceMs: 750,
+      billTotalPauseMs: 2000,
       heartbeatMs: 5000,
       staleAfterMs: 15_000,
       sessionIdleMs: 1_800_000,
@@ -138,12 +139,14 @@ describe('[F10] local start with no secrets', () => {
       VOICE_FLOW: 'probe',
       PUBLIC_BASE_URL: 'http://example.com/',
       HEARTBEAT_MS: '2000',
+      BILL_TOTAL_PAUSE_MS: '3000',
     });
     expect(config.port).toBe(4100);
     expect(config.playbackTracker).toBe('event');
     expect(config.voiceFlow).toBe('probe');
     expect(config.publicBaseUrl).toBe('http://example.com');
     expect(config.timing.heartbeatMs).toBe(2000);
+    expect(config.timing.billTotalPauseMs).toBe(3000);
   });
 
   it('[F10] the configuration is deeply frozen', () => {

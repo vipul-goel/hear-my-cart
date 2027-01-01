@@ -16,6 +16,9 @@
  *   keeps sending heartbeats meanwhile, unless the test stops or disconnects that cashier.
  * - `press`, `say`, `interrupt` and `heard` give every line since the last of them. Compare the whole
  *   list: a line that none of them gave fails the test at its end.
+ * - What a call reads of its bill by itself is given by `read` alone, and `openParty` has it heard out
+ *   to the total. It may be left unasked, but a line of it between a question and its yes fails the
+ *   test.
  * - A call the server ends stays open while its closing lines play, and what the caller does then
  *   reaches the server. `hearOut` hears them to the end and closes it; on a closed call `press`,
  *   `say`, `sayUnfinished` and `interrupt` throw, so "no answer" never means "never sent".
@@ -53,6 +56,7 @@ export {
   expectFramesInOrder,
   expectNoAccidentalStaleness,
   expectNoProductTextBeforeLink,
+  expectNoReadingInAQuestion,
   expectNothingCrossed,
   expectRegistersApart,
   expectUntouched,
@@ -78,6 +82,8 @@ export {
   askAndSend,
   askFor,
   expectOutcomeOnce,
+  hearBillOut,
+  hearUntilSilent,
   openParty,
   openTwoLanes,
   type SpokenRequest,

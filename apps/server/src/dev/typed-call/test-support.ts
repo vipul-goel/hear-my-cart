@@ -14,6 +14,7 @@ import {
 import { expect } from 'vitest';
 import WebSocket, { type ClientOptions } from 'ws';
 
+import { linesOfTheReading } from '../../voice/dialog/reading/in-log/test-support.js';
 import {
   SPEECH_PER_WORD_MS,
   WORDS_HANDED_OVER_MS,
@@ -42,10 +43,13 @@ import {
 /** The guard window after a readback was shown, in milliseconds: the configured default. */
 export const GUARD_MS = 300;
 /**
- * So long after the 1 that started a solo demo its simulated cashier has scanned every item, when
- * nothing is typed and no terminal reports its lines: the call then goes by the time they take.
+ * So long after the 1 that started a solo demo its simulated cashier has scanned every item, and the
+ * call has read each of them and the total, when nothing is typed and no terminal reports its lines:
+ * the call then goes by the time they take.
  */
-export const SCANNED_BY_MS = 60_000;
+export const SCANNED_BY_MS = 120_000;
+/** So long after the link a call has read the whole sample bill, when no terminal reports its lines. */
+export const BILL_READ_MS = 60_000;
 
 /*
  * What the calls say
@@ -58,7 +62,7 @@ export const WORDS = Object.freeze({
     'To try the demo, say demo. If you have a code from the cashier, say code.',
   codePrompt: 'Please say the six-digit code from the cashier.',
   waiting: 'Waiting for the cashier to accept.',
-  connected: 'Connected. Ask about your bill, for example, what is my total.',
+  connected: 'Connected.',
   sayAgain: 'I did not catch that. Please say it again.',
   coffeeReadback:
     'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.',
@@ -69,6 +73,27 @@ export const WORDS = Object.freeze({
   soloStarted: 'This is a solo demo, and the cashier is simulated.',
   received: 'The simulated cashier received your request and is checking it.',
 });
+
+const TOTAL_READ =
+  'Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.';
+
+/** What a call reads of the sample bill by itself once it is linked, line by line. */
+export const BILL_READ: readonly string[] = [
+  'Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
+  'Tea, one box, one hundred sixty rupees.',
+  TOTAL_READ,
+];
+
+/** What a solo demo reads by itself while nothing is typed: each item as it is scanned, and the total. */
+export const DEMO_READ: readonly string[] = [
+  'Nothing is scanned yet. I will read each item as it is scanned.',
+  'Instant coffee, two hundred grams, two hundred forty rupees.',
+  'Rice, five kilos, four hundred rupees.',
+  'Instant coffee again. Two packets now, four hundred eighty rupees.',
+  'Bread, four hundred grams, one hundred rupees.',
+  'Tea, two hundred fifty grams, one hundred sixty rupees.',
+  TOTAL_READ,
+];
 
 /** A question the built-in rules of the development provider answer, and a request they read. */
 export const ASK_COFFEES = 'how many instant coffees';
@@ -83,12 +108,21 @@ export function laneReadback(lane: string): string {
  */
 
 const terminals = new Set<Terminal>();
+const worlds = new Set<LiveWorld>();
 
-/** Ends every call still open and closes every app. A test file calls this after each test. */
+/**
+ * Ends every call still open and closes every app. A test file calls this after each test. By the log
+ * it fails when a call sent a line of the reading of its bill between a question and its yes.
+ */
 export async function closeAll(): Promise<void> {
   for (const terminal of terminals) terminal.drop();
   terminals.clear();
+  const ended = [...worlds];
+  worlds.clear();
   await closeApps();
+  for (const world of ended) {
+    for (const call of handlesOf(world)) linesOfTheReading(world.capture.records(), call);
+  }
 }
 
 export interface LiveWorld extends World {
@@ -101,7 +135,9 @@ export async function startListening(...given: Parameters<typeof startApp>): Pro
   await world.app.listen({ host: '127.0.0.1', port: 0 });
   const address = world.app.fastify.server.address();
   if (address === null || typeof address === 'string') throw new Error('expected a port');
-  return { ...world, port: address.port };
+  const listening: LiveWorld = { ...world, port: address.port };
+  worlds.add(listening);
+  return listening;
 }
 
 export interface Terminal {
@@ -333,7 +369,10 @@ export function isLinked(world: World, lane: LaneLabel): boolean {
   return world.services.pairing.laneView(lane)?.state.status === 'linked';
 }
 
-/** A call linked to a lane that has the sample bill, with everything said so far taken. */
+/**
+ * A call linked to a lane that has the sample bill, with everything said so far taken: the call has
+ * read the whole bill by itself.
+ */
 export async function linkedCall(
   world: LiveWorld,
   name: string,
@@ -351,12 +390,14 @@ export async function linkedCall(
   await acceptCall(world, lane.label);
   await settle(world, terminal);
   expect(isLinked(world, lane.label)).toBe(true);
+  await pass(world, BILL_READ_MS, terminal);
   expect(terminal.fresh()).toEqual([
     WORDS.welcome,
     WORDS.codePrompt,
     laneReadback(name),
     WORDS.waiting,
     WORDS.connected,
+    ...BILL_READ,
   ]);
   return { terminal, lane, code };
 }

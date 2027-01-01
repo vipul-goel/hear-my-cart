@@ -21,10 +21,11 @@ import { MAX_INTERRUPTED_READBACKS, REPLAY_HOLD_LIMIT_MS } from '../../session/i
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { createDraftDialog } from '../draft/index.js';
 import type { DraftDialog, ProposedChange, Resolution, Resolver } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS } from './key-lines-support.js';
 import {
   QUIET_MS,
+  partsWithoutReading,
   sendRemovalOfFirstItem,
   staffedCall,
   type ConversationHarness,
@@ -320,7 +321,7 @@ async function call(): Promise<Call> {
         },
       };
       const draft = failingDraftDialog(createDraftDialog({ ...deps, facades }), doubles);
-      const parts = { ...conversationParts(deps), resolver, draft };
+      const parts = { ...partsWithoutReading(deps), resolver, draft };
       return failingAsWordsArrive(createConversationFlow(deps, parts), doubles.arrival);
     },
   });

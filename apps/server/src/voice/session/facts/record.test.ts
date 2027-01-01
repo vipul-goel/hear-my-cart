@@ -31,6 +31,7 @@ import {
   statedByOpen,
   statedFrom,
   type FactsSession,
+  type SaidLine,
   type SpokenFacts,
 } from './index.js';
 
@@ -134,6 +135,8 @@ interface Bench {
   tellOpen(question: OpenQuestion): void;
   /** The call says a line that states no fact of the bill. */
   tellWords(words: string, priority?: SpeechPriority): void;
+  /** What the record gave back for each line it was told, oldest first. */
+  readonly ends: (() => void)[];
   /** The queue sends what it held. */
   release(): void;
 }
@@ -187,7 +190,7 @@ function bench(options: { readonly bill?: BasketView } = {}): Bench {
       if (words === '') continue;
       const { priority } = each.utterance;
       said.push({ at: scheduler.now() - START_MS, priority, words });
-      record.said({
+      told({
         priority,
         words,
         states: each.utterance.states?.() ?? [],
@@ -195,6 +198,12 @@ function bench(options: { readonly bill?: BasketView } = {}): Bench {
         view: () => checked('saidView', () => self.bill),
       });
     }
+  };
+
+  /** The record is told of a line, and what it gives back for it is kept. */
+  const told = (line: SaidLine): void => {
+    const ended = record.said(line);
+    if (typeof ended === 'function') self.ends.push(ended);
   };
 
   const session: FactsSession = new Proxy(
@@ -282,7 +291,7 @@ function bench(options: { readonly bill?: BasketView } = {}): Bench {
     },
     tell: (question, priority = 'answer') => {
       const words = queryAnswer(self.bill, question);
-      record.said({
+      told({
         priority,
         words,
         states: statedFrom(self.bill, question),
@@ -292,7 +301,7 @@ function bench(options: { readonly bill?: BasketView } = {}): Bench {
       return words;
     },
     tellOpen: (question) => {
-      record.said({
+      told({
         priority: 'answer',
         words: openAnswer(self.bill, question, null).text,
         states: statedByOpen(self.bill, question),
@@ -301,8 +310,9 @@ function bench(options: { readonly bill?: BasketView } = {}): Bench {
       });
     },
     tellWords: (words, priority = 'answer') => {
-      record.said({ priority, words, states: [], at: scheduler.now(), view: () => self.bill });
+      told({ priority, words, states: [], at: scheduler.now(), view: () => self.bill });
     },
+    ends: [],
     release: () => {
       scheduler.schedule(0, flush);
       scheduler.advanceBy(0);
@@ -1329,6 +1339,153 @@ describe('[T13] a second link and the end of the call', () => {
       b.change({ lines: sampleWith(breads(3)), revision: 8 });
       b.wait(60_000);
       expect(b.words(), `stopped ${String(before)} ms after the change`).toEqual([]);
+    }
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * With the bill read aloud
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F03][T05] beside a call that reads every change of the bill by itself', () => {
+  const COFFEE_PRICE: Question = { field: 'linePrice', lineId: COFFEE };
+
+  /** The line told last is reported as finished. */
+  const finishes = (b: Bench, at = b.ends.length - 1): void => {
+    const ended = b.ends[at];
+    if (ended === undefined) throw new Error('the record gave back nothing to call for that line');
+    ended();
+  };
+
+  it('[F03][T05] a line that was reported as finished is corrected no more, though it might still be playing by the estimate', () => {
+    const b = linked();
+    b.tell(TOTAL);
+    b.wait(TOTAL_1140_MS / 2);
+    finishes(b);
+    b.change({ lines: sampleWith(coffees(1)) });
+    b.wait(60_000);
+    expect(b.fresh()).toEqual([]);
+    expect(b.scheduler.pendingCount()).toBe(0);
+  });
+
+  it('[T13] a value that turned false while its line still played is corrected, also when the end of the line is reported before the correction is sent', () => {
+    const b = linked();
+    b.tell(TOTAL);
+    b.wait(1_000);
+    b.change({ lines: sampleWith(coffees(1)) });
+    b.wait(100);
+    finishes(b);
+    b.wait(60_000);
+    expect(b.fresh()).toEqual([corrected(TOTAL_900, 1_000 + SETTLED_MS)]);
+  });
+
+  it('[F03][T05] one that is true again before its correction was sent is forgotten with the end of its line', () => {
+    const b = linked();
+    b.tell(TOTAL);
+    b.change({ lines: sampleWith(coffees(1)) });
+    finishes(b);
+    b.wait(100);
+    b.change({ lines: sampleLines() });
+    b.wait(100);
+    b.change({ lines: sampleWith(coffees(3)) });
+    b.wait(60_000);
+    expect(b.fresh()).toEqual([]);
+  });
+
+  it('[T13] the end of a line is the end of every line before it, and of none after it', () => {
+    const b = linked();
+    b.tell(COFFEE_QUANTITY, 'outcome');
+    b.tellWords('A line that states nothing.', 'outcome');
+    b.tell(TOTAL, 'outcome');
+    finishes(b, 1);
+    b.change({ lines: sampleWith(coffees(1)) });
+    b.wait(60_000);
+    expect(b.words(), 'the quantity was over, the total was not').toEqual([TOTAL_900]);
+  });
+
+  it.each(['stale', 'gap'] as const)(
+    '[T13] a line whose end is reported while no fact can be given (%s) is compared with the bill once it is back, and is over then',
+    (reason) => {
+      const returning = (lines: ReturnType<typeof sampleLines>): Bench => {
+        const b = linked();
+        b.tell(TOTAL);
+        b.wait(1_000);
+        b.becomes(UNAVAILABLE[reason]);
+        b.wait(100);
+        finishes(b, 0);
+        b.fresh();
+        b.becomes(view({ revision: 5, lines }));
+        return b;
+      };
+      const changed = returning(sampleWith(coffees(1)));
+      changed.wait(60_000);
+      expect(changed.words(), 'it may have changed before the end').toEqual([TOTAL_900]);
+
+      const asBefore = returning(sampleLines());
+      asBefore.change({ lines: sampleWith(coffees(1)) });
+      asBefore.wait(60_000);
+      expect(asBefore.words(), 'this change came after the end').toEqual([]);
+    },
+  );
+
+  it('[T13] a report after the end of the call does nothing', () => {
+    const b = linked();
+    b.tell(TOTAL);
+    b.record.stop();
+    expect(() => {
+      finishes(b);
+    }).not.toThrow();
+    b.wait(60_000);
+    expect(b.queued).toEqual([]);
+  });
+
+  it('[F03][T05] a line of the reading is not corrected: the reading tells the change itself', () => {
+    const b = linked();
+    b.tell(COFFEE_PRICE, 'reading');
+    b.tell(TOTAL, 'reading');
+    b.wait(1_000);
+    b.change({ lines: sampleWith(coffees(1)) });
+    b.wait(60_000);
+    expect(b.queued).toEqual([]);
+  });
+
+  it('[F03][T05] what the reading has told is not told again as the correction of an earlier line, whatever the question of that line was', () => {
+    const b = linked();
+    b.tell(COFFEE_QUANTITY);
+    b.holdsAlerts = true;
+    b.change({ lines: sampleWith(coffees(1)) });
+    b.wait(SETTLED_MS);
+    expect(b.queued, 'the correction waits').toHaveLength(1);
+    b.tell(COFFEE_PRICE, 'reading');
+    b.holdsAlerts = false;
+    b.release();
+    b.change({ lines: sampleWith(coffees(3)) });
+    b.wait(60_000);
+    expect(b.fresh()).toEqual([]);
+  });
+
+  it('[T13] what the reading did not tell is corrected beside it', () => {
+    const b = linked();
+    b.tell(TOTAL);
+    b.change({ lines: sampleWith(coffees(1)) });
+    b.tell(COFFEE_PRICE, 'reading');
+    b.wait(60_000);
+    expect(b.words()).toEqual([TOTAL_900]);
+  });
+
+  it('[T13] an answer that the caller cut a line of the reading for is over as soon as its own words are', () => {
+    for (const [after, expected] of [
+      [TOTAL_1140_MS - 1, [TOTAL_900]],
+      [TOTAL_1140_MS + 1, []],
+    ] as const) {
+      const b = linked();
+      b.tell({ field: 'discount' }, 'reading');
+      b.wait(1_000);
+      b.tell(TOTAL);
+      b.wait(after);
+      b.change({ lines: sampleWith(coffees(1)) });
+      b.wait(60_000);
+      expect(b.words(), `a change ${String(after)} ms after the answer`).toEqual(expected);
     }
   });
 });

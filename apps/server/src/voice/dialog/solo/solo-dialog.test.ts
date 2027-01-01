@@ -12,7 +12,7 @@ import type { FlowSession } from '../../session/index.js';
 import { sendRemovalOfFirstItem, soloCall } from '../controller/test-support.js';
 import type { OutcomeAnnouncement, OutcomeWords } from '../outcomes/types.js';
 import type { DialogDeps } from '../types.js';
-import { createSoloDialog, type SoloDialog } from './index.js';
+import { READING_HELD_MS, createSoloDialog, type SoloDialog } from './index.js';
 import { SCAN_AFTER_MS } from './scans.js';
 import { FINISHED, GUIDANCE, GUIDANCE_PAUSED, HOUR, QUIET, openRequest } from './test-support.js';
 import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
@@ -44,6 +44,8 @@ interface World {
   /** Whether speech is paused. */
   paused: () => boolean;
   workingOut: () => boolean;
+  /** Whether the reading of the bill has nothing left to say. */
+  readingOver: () => boolean;
   /** What the simulated cashier answers to a signal. */
   signal: () => Result<null, SoloSignalRefusal>;
 }
@@ -79,6 +81,7 @@ async function alone(): Promise<Alone> {
     waiting: () => 0,
     paused: () => false,
     workingOut: () => false,
+    readingOver: () => true,
     signal: () => ok(null),
   };
   const signals: Alone['signals'] = [];
@@ -115,6 +118,7 @@ async function alone(): Promise<Alone> {
     session,
     spokenBy: () => world.spokenBy,
     workingOut: () => world.workingOut(),
+    readingOver: () => world.readingOver(),
     say: (words) => {
       given.push(words);
     },
@@ -785,6 +789,72 @@ describe('[F06] the countdown of the closing quiet', () => {
       expect(a.given).toHaveLength(1);
     },
   );
+
+  describe('[F03][F06] over while the reading of the bill has something left to say', () => {
+    /** Such a call, at the moment at which it would have ended. */
+    async function heldBack(): Promise<Alone> {
+      const a = await counting();
+      a.world.readingOver = () => false;
+      await a.scheduler.advanceByAsync(5_000 + QUIET);
+      expect(a.given).toEqual([]);
+      expect(a.timers(), 'one countdown').toBe(1);
+      expect(a.events()).toEqual([]);
+      return a;
+    }
+
+    it('[F03][F06] the call goes on, however long, and ends a whole quiet after the last line that was read', async () => {
+      const a = await heldBack();
+      await a.scheduler.advanceByAsync(60_000);
+      expect(a.given).toEqual([]);
+      expect(a.timers(), 'one countdown').toBe(1);
+      // The last line is read, and takes 3 seconds.
+      a.world.spokenBy = a.scheduler.now() + 3_000;
+      await a.scheduler.advanceByAsync(3_000);
+      a.world.readingOver = () => true;
+      await a.scheduler.advanceByAsync(QUIET - 1);
+      expect(a.given).toEqual([]);
+      await a.scheduler.advanceByAsync(1);
+      expect(a.given).toHaveLength(1);
+      expect(a.given[0]?.then).toBe('end');
+      expect(a.events()).toEqual(['soloQuietOver']);
+      expect(a.timers()).toBe(0);
+    });
+
+    it('[F03][F06] with nothing said after all, it ends at the next look', async () => {
+      const a = await heldBack();
+      a.world.readingOver = () => true;
+      await a.scheduler.advanceByAsync(READING_HELD_MS);
+      expect(a.given).toHaveLength(1);
+    });
+
+    it.each(['input', 'stop'] as const)('[F03][F06] %s cancels it', async (method) => {
+      const a = await heldBack();
+      a.dialog[method]();
+      expect(a.timers()).toBe(0);
+      a.world.readingOver = () => true;
+      await a.scheduler.advanceByAsync(HOUR);
+      expect(a.given).toEqual([]);
+    });
+
+    it('[F03][F06] the reading cannot be asked: logged, and the countdown is dropped, as for the gate', async () => {
+      const a = await heldBack();
+      a.world.readingOver = broken;
+      await a.scheduler.advanceByAsync(HOUR);
+      expect(a.given).toEqual([]);
+      expect(a.timers()).toBe(0);
+      expect(a.events()).toEqual(['soloQuietFailed']);
+    });
+
+    it.each(DROPPED)('[F03][F06] and $name meanwhile: it is dropped all the same', async (left) => {
+      const a = await heldBack();
+      left.change(a);
+      await a.scheduler.advanceByAsync(READING_HELD_MS);
+      expect(a.timers()).toBe(0);
+      a.world.readingOver = () => true;
+      await a.scheduler.advanceByAsync(HOUR);
+      expect(a.given).toEqual([]);
+    });
+  });
 
   describe('[F06][F10] a line reported as finished', () => {
     /** Reports a line; the lines said have then been spoken in `left` ms. */

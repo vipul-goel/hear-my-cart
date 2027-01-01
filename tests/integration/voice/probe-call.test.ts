@@ -11,6 +11,7 @@ import { REPLAY_HOLD_LIMIT_MS } from '@hear-my-cart/server/voice/session';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { closeAllTestApps } from '../../support/harness.js';
+import { DEMO_READ } from '../solo/helpers/words.js';
 import {
   DIGIT_CALL_SID,
   LOCAL_VALUES,
@@ -48,6 +49,11 @@ const TOTAL_WORDS = 'one thousand one hundred forty rupees';
 /** How long the keypad test waits for its key, and how long a request waits for its answer. */
 const TEST_LIFE_MS = 120_000;
 const REQUEST_LIFE_MS = 45_000;
+/**
+ * By then a caller who stays quiet has heard every item of a demo, and the total. The time that the
+ * whole welcome takes counts too: the 1 comes straight after it.
+ */
+const SCANNED_BY_MS = 90_000;
 
 /*
  * What 1 at the welcome says as it starts a solo demo, and what 9 says there with no request sent.
@@ -337,7 +343,7 @@ describe('[F10] a call when the full conversation is configured', () => {
     ['unset', null],
     ['full', 'full'],
   ] as const)(
-    '[F10] with the voice flow %s 1 at the welcome starts a solo demo: its start line is said, the items are scanned, 3 gives the total, 9 says that nothing is waiting, and 8 marks the checkout ready and gives the total again',
+    '[F10] with the voice flow %s 1 at the welcome starts a solo demo: its start line is said, the items are scanned and each is read out, with the total after them, 3 gives the total, 9 says that nothing is waiting, and 8 marks the checkout ready and gives the total again',
     async (_name, voiceFlow) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv(voiceFlow) });
       expect(testApp.config.voiceFlow).toBe('full');
@@ -348,7 +354,7 @@ describe('[F10] a call when the full conversation is configured', () => {
       call.press('1');
       // The simulated cashier scans the items one by one while the caller is quiet.
       await flush(call, testApp.scheduler);
-      await flush(call, testApp.scheduler, REQUEST_LIFE_MS);
+      await flush(call, testApp.scheduler, SCANNED_BY_MS);
       for (const key of ['3', '9', '8']) {
         call.press(key);
         await flush(call, testApp.scheduler);
@@ -356,9 +362,10 @@ describe('[F10] a call when the full conversation is configured', () => {
       expect(call.utterances()).toEqual([
         welcome(),
         SOLO_STARTED,
+        ...DEMO_READ,
         `Your current total is ${TOTAL_WORDS}.`,
         NOTHING_WAITING,
-        `Your basket is marked ready for checkout. Your current total is ${TOTAL_WORDS}. Say repeat to hear it again.`,
+        `Your basket is marked ready for checkout. Four different items are on your bill, five units in all. Your current total is ${TOTAL_WORDS}. Shall I read every item?`,
       ]);
       expect(call.endReceived()).toBe(false);
       expect(call.closeInfo()).toBeNull();

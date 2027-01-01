@@ -1,6 +1,7 @@
 import { REDACTED, TRUNCATED, WITHHELD_LINE } from '@hear-my-cart/server/logging';
 import { expect, onTestFinished } from 'vitest';
 
+import { linesOfTheReading } from '../../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
 import { CATALOG, SAMPLE_ITEMS } from '../../../e2e/register/demo-data.js';
 import { LOCAL_VALUES, describeLine, expectCleanLog } from '../../voice/voice-call.js';
 import { isDigitsOnly, keyFormsOf, stringsIn } from '../pairing/staffed-call.js';
@@ -56,7 +57,10 @@ export async function endStaffedTest({ failed = false } = {}): Promise<void> {
   }
 }
 
-/** Every line each call said was given to the test by `heard`, `press`, `say` or `interrupt`. */
+/**
+ * Every line each call said was given to the test by `heard`, `press`, `say` or `interrupt`, but for
+ * what the call read of its bill by itself.
+ */
 export function expectEveryLineObserved(world: World): void {
   const missed = world
     .callers()
@@ -64,6 +68,12 @@ export function expectEveryLineObserved(world: World): void {
       caller.unobserved().map((line) => `call ${String(index + 1)}: "${line}"`),
     );
   failOn(missed, 'Lines of a call that no check observed');
+}
+
+/** No call read anything of its bill by itself between a question and its yes (T06, F03). */
+export function expectNoReadingInAQuestion(world: World): void {
+  const records = world.capture.records();
+  for (const { handle } of world.callers()) linesOfTheReading(records, handle);
 }
 
 /** Fails with every finding in the message, so that none is lost when several checks fail. */
@@ -250,6 +260,7 @@ export function expectCleanServerLog(world: World): void {
 
 const END_CHECKS: readonly ((world: World) => void)[] = [
   expectEveryLineObserved,
+  expectNoReadingInAQuestion,
   expectFramesInOrder,
   expectNoAccidentalStaleness,
   expectEveryQuestionAnswered,
@@ -399,16 +410,16 @@ function billHeld(world: World, cashier: Cashier): string {
 }
 
 /**
- * The bystander check. From the mark to now the marked call was sent nothing at all, its register
- * was sent nothing but answers to its own commands, its bill and revision are as they were, on the
- * screen and in the register, and it holds no card. With `owner`, also that nothing of the owner's
- * lane or call ever appeared there (`expectNothingCrossed`).
+ * The bystander check. From the mark to now the register of the marked lane was sent nothing but
+ * answers to its own commands, its call was sent nothing at all, its bill and revision are as they
+ * were, on the screen and in the register, and it holds no card. With `owner`, also that nothing of
+ * the owner's lane or call ever appeared there (`expectNothingCrossed`). The register is looked at
+ * first: a write to it is read to the call too (F03), and is found where it began.
  */
 export function expectUntouched(mark: LaneMark, owner?: Party): void {
   const { world, party } = mark;
   const { cashier, caller } = party;
   const { lane } = cashier;
-  expect(caller.relay.messages().slice(mark.messages), `sent to the call of ${lane}`).toEqual([]);
   const tabs = cashier.tabs();
   expect(tabs.length, `tabs of ${lane}`).toBe(mark.frames.length);
   for (const [index, tab] of tabs.entries()) {
@@ -421,6 +432,7 @@ export function expectUntouched(mark: LaneMark, owner?: Party): void {
     expect(others, `sent to the register of ${tab.name}`).toEqual([]);
     expect(tab.cards(), `cards on ${tab.name}`).toEqual([]);
   }
+  expect(caller.relay.messages().slice(mark.messages), `sent to the call of ${lane}`).toEqual([]);
   expect(billHeld(world, cashier), `the bill of ${lane}`).toBe(mark.bill);
   expect(cashier.writes().length, `writes to the register of ${lane}`).toBe(mark.writes);
   expect(world.services.requests.openCards(lane), `open requests of ${lane}`).toEqual([]);

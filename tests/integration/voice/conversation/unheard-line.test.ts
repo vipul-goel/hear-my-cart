@@ -20,6 +20,7 @@ import {
   timesOut,
   wait,
   type Conversation,
+  type DialOptions,
   type ModelReply,
 } from './conversation-call.js';
 
@@ -27,7 +28,8 @@ import {
  * An answer or a failure line that the caller's voice cut off before any of it was heard, in a whole
  * call (docs/FEATURES.md, F08; docs/TRD.md, sections 9 and 20). The mock caller plays the platform's
  * events in the order live calls have shown: lines cut off before they began to play get an
- * `interrupt` with no `agentSpeaking` before it.
+ * `interrupt` with no `agentSpeaking` before it. The tests of a watch alert are about a caller who
+ * has turned the reading of the bill off, since an alert adds nothing while every change is read.
  */
 
 endConversationsAfterEach();
@@ -73,9 +75,9 @@ async function speak(conversation: Conversation, text: string): Promise<string[]
   return conversation.call.utterances().slice(before);
 }
 
-/** A solo call in which everything said so far was heard. */
-async function soloCall(): Promise<Conversation> {
-  const conversation = await dialIn();
+/** A solo call in which everything said so far was heard, with the whole bill. */
+async function soloCall(options: DialOptions = {}): Promise<Conversation> {
+  const conversation = await dialIn(options);
   await hearOut(conversation);
   await startSolo(conversation);
   await hearOut(conversation);
@@ -416,25 +418,35 @@ describe('[F08] a lost line that is out of date or told already is not said agai
     ).toHaveLength(1);
   });
 
-  it.each([
+  const LOST_WATCH_LINES = [
     { what: 'that it is followed now', asked: 1, line: /^I am now following instant coffee/u },
     { what: 'that it was followed already', asked: 2, line: /^I am already following/u },
-  ])(
+  ];
+
+  /**
+   * The caller asks so often to follow the coffee, and hears every line but the last. Gives that one.
+   * The words said over it are worked out for longer than an announcement waits.
+   */
+  const watchTheCoffee = async (conversation: Conversation, asked: number): Promise<string[]> => {
+    const watch = 'watch the coffee';
+    conversation.model.answer(
+      watch,
+      aboutItem('coffee', (ref) => ({ kind: 'watch', ref })),
+    );
+    conversation.model.answer(UNCLEAR, replyWith({ kind: 'unsupported' }, { delayMs: 2_900 }));
+    let last: string[] = [];
+    for (let time = 0; time < asked; time += 1) {
+      if (time > 0) await hearOut(conversation);
+      last = await speak(conversation, watch);
+    }
+    return last;
+  };
+
+  it.each(LOST_WATCH_LINES)(
     '[F07] a lost line about a watch ($what) is dropped by the alert that told the end of the watch',
     async ({ asked, line }) => {
-      const watch = 'watch the coffee';
-      const conversation = await soloCall();
-      conversation.model.answer(
-        watch,
-        aboutItem('coffee', (ref) => ({ kind: 'watch', ref })),
-      );
-      conversation.model.answer(UNCLEAR, replyWith({ kind: 'unsupported' }, { delayMs: 2_900 }));
-      let last: string[] = [];
-      for (let time = 0; time < asked; time += 1) {
-        if (time > 0) await hearOut(conversation);
-        last = await speak(conversation, watch);
-      }
-      expect(last).toEqual([expect.stringMatching(line)]);
+      const conversation = await soloCall({ readsNothing: true });
+      expect(await watchTheCoffee(conversation, asked)).toEqual([expect.stringMatching(line)]);
       const said = await speakOverWhile(
         conversation,
         UNCLEAR,
@@ -450,6 +462,51 @@ describe('[F08] a lost line that is out of date or told already is not said agai
     },
   );
 
+  it.each(LOST_WATCH_LINES)(
+    '[F07][F03] while every change is read, a lost line about a watch ($what) is not said again once the item was taken off: the call reads that',
+    async ({ asked, line }) => {
+      const conversation = await soloCall();
+      expect(await watchTheCoffee(conversation, asked)).toEqual([expect.stringMatching(line)]);
+      const readBefore = conversation.read().length;
+      const said = await speakOverWhile(
+        conversation,
+        UNCLEAR,
+        () => {
+          conversation.fake.register.setQuantity('COF-I', 0);
+        },
+        10_000,
+      );
+      expect(said).toEqual([ONE_MOMENT, CANNOT_HELP]);
+      await hearOut(conversation);
+      await wait(conversation, 10_000);
+      expect(conversation.call.utterances().at(-1)).toBe(CANNOT_HELP);
+      expect(conversation.read().slice(readBefore)).toEqual([
+        'Instant coffee was taken off your bill.',
+        'Your current total is six hundred sixty rupees.',
+      ]);
+    },
+  );
+
+  it('[F07][F03] while every change is read, a lost line about a watch is said again as long as the item is followed', async () => {
+    const conversation = await soloCall();
+    const [lost] = await watchTheCoffee(conversation, 1);
+    const readBefore = conversation.read().length;
+    const said = await speakOverWhile(
+      conversation,
+      UNCLEAR,
+      () => {
+        conversation.fake.register.setQuantity('COF-I', 3);
+      },
+      10_000,
+    );
+    expect(said).toEqual([ONE_MOMENT, lost, CANNOT_HELP]);
+    await hearOut(conversation);
+    await wait(conversation, 10_000);
+    expect(conversation.read().slice(readBefore)).toEqual([
+      'Instant coffee again. Three packets now, seven hundred twenty rupees.',
+    ]);
+  });
+
   it('[F07] a lost line about a watch is said again when no alert came since', async () => {
     const conversation = await soloCall();
     conversation.model.answer(
@@ -462,7 +519,7 @@ describe('[F08] a lost line that is out of date or told already is not said agai
   });
 
   it('[F07] a lost quantity is dropped when a watch alert has given that quantity', async () => {
-    const conversation = await soloCall();
+    const conversation = await soloCall({ readsNothing: true });
     conversation.model.answer(
       'watch the coffee',
       aboutItem('coffee', (ref) => ({ kind: 'watch', ref })),
@@ -490,7 +547,7 @@ describe('[F08] a lost line that is out of date or told already is not said agai
   });
 
   it('[F07] a lost count is said again after a watch alert that gave one of its quantities, since the alert does not tell the count', async () => {
-    const conversation = await soloCall();
+    const conversation = await soloCall({ readsNothing: true });
     conversation.model.answer(
       'watch the coffee',
       aboutItem('coffee', (ref) => ({ kind: 'watch', ref })),
@@ -525,7 +582,7 @@ describe('[F08] a lost line that is out of date or told already is not said agai
   });
 
   it('[F07] a watch alert about something else drops nothing', async () => {
-    const conversation = await soloCall();
+    const conversation = await soloCall({ readsNothing: true });
     conversation.model.answer(
       'watch the coffee',
       aboutItem('coffee', (ref) => ({ kind: 'watch', ref })),

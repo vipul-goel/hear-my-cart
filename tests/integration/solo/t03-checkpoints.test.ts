@@ -55,7 +55,10 @@ interface Order {
   readonly order: string;
   readonly totals: string;
   readonly steps: readonly Step[];
-  /** Every amount the caller hears on the path, in order. The rice offer is forty rupees. */
+  /**
+   * Every amount the caller hears on the path from the last scan on, in order. The rice offer is
+   * forty rupees.
+   */
   readonly amounts: readonly number[];
 }
 
@@ -99,7 +102,8 @@ describe('[T03][F06] the documented solo path, from 1 to the end of the call', (
       expect(demo.bill()).toMatchObject({ totalPaise: 86_000, state: 'READY' });
       await expectQuietEnd(world, caller, review);
       await expectClosingWords(world, caller);
-      expect(amountsIn(caller.lines()), 'every amount on the path').toEqual(amounts.map(inWords));
+      expect(amountsIn(caller.said()), 'every amount on the path').toEqual(amounts.map(inWords));
+      expect(caller.read(), 'nothing that was told so is read as well').toEqual([]);
     },
   );
 

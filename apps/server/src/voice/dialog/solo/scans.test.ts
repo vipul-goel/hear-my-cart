@@ -421,6 +421,22 @@ describe('[T02][F06] noise near the phone cannot stop the scans for ever', () =>
       expect(a.scanned()).toHaveLength(ITEMS + 1);
     },
   );
+
+  it.each(CALLERS_STEPS)(
+    '[T02][F06] $name for longer than that after the key that began it: what the call says as it ends is heard out, and a second more',
+    async ({ on, off }) => {
+      const a = begun();
+      on(a.world);
+      a.scans.input(false);
+      await a.to(45_000);
+      off(a.world);
+      a.world.spokenBy = () => after(57_000);
+      await a.to(57_999);
+      expect(a.scanned()).toEqual([]);
+      await a.to(58_000);
+      expect(a.scanned()).toEqual([58_000]);
+    },
+  );
 });
 
 describe('[T02][F06] a caller who is finished before the last scan', () => {

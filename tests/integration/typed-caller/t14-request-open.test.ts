@@ -11,6 +11,7 @@ import {
   NOTHING_HERE,
   NO_REQUEST_SENT,
   ON_SCREEN,
+  SAMPLE_READ,
   SENDING,
   totalLine,
 } from '../staffed/helpers/words.js';
@@ -83,10 +84,21 @@ async function readBack() {
   return { shop, cashier, person, other, expectOtherUntouched };
 }
 
+/** The sample bill with one coffee, as it is read once a call is linked. */
+const ONE_COFFEE_READ: readonly string[] = [
+  'Instant coffee, one packet, two hundred forty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
+  'Tea, one box, one hundred sixty rupees.',
+  'Your current total is nine hundred rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+];
+
 /** The next person on the lane hears the bill as it is, and nothing of the call before. */
-async function expectNextStartsClean(shop: Shop, cashier: Cashier, total: number): Promise<void> {
+async function expectNextStartsClean(
+  shop: Shop,
+  cashier: Cashier,
+  total: 114_000 | 90_000,
+): Promise<void> {
   const next = await shop.dial();
-  await pair(shop, cashier, next);
+  await pair(shop, cashier, next, total === 114_000 ? SAMPLE_READ : ONE_COFFEE_READ);
   await next.presses('3', totalLine(total));
   await next.presses('4', NO_CHANGES);
   await next.presses('6', NO_REQUEST_SENT);

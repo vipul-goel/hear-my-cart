@@ -8,7 +8,7 @@ import { BILL_UNAVAILABLE, MENU_LEFT, actionLine, quantityRangePrompt } from '..
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { refusalText } from '../resolve/spoken.js';
 import { NO_ACTION_PROMPT_INTERVAL_MS, type CallMode, type KeypadContext } from '../types.js';
-import { conversationParts, createConversationFlow } from './index.js';
+import { createConversationFlow } from './index.js';
 import {
   AFTER_MS,
   COFFEE,
@@ -77,6 +77,7 @@ import {
 } from './menu-repeat-support.js';
 import {
   conversationHarness,
+  partsWithoutReading,
   soloCall,
   staffedCall,
   type ConversationHarness,
@@ -186,7 +187,7 @@ async function callWithGateAccess(): Promise<HarnessCall & { readonly access: Ga
   const resolver = wordsResolver();
   const h = await staffedCall({
     flow: (deps) =>
-      gateReadAs(createConversationFlow(deps, { ...conversationParts(deps), resolver }), access),
+      gateReadAs(createConversationFlow(deps, { ...partsWithoutReading(deps), resolver }), access),
   });
   return { h, resolver, mode: 'staffed', access };
 }

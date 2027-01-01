@@ -4,6 +4,7 @@ import { cardsIn, decide, laneWithSample, lineOf, statusesOf } from '../inject/t
 import {
   ASK_COFFEES,
   ASK_ONE_COFFEE,
+  DEMO_READ,
   GUARD_MS,
   SCANNED_BY_MS,
   WORDS,
@@ -106,7 +107,7 @@ describe('[F10] a solo demo typed at a terminal', () => {
     await pass(world, 1_000, terminal);
     expect(terminal.fresh()).toEqual([WORDS.soloStarted]);
     await pass(world, SCANNED_BY_MS, terminal);
-    expect(terminal.fresh(), 'nothing more by itself').toEqual([]);
+    expect(terminal.fresh(), 'each item is read by itself, and the total').toEqual(DEMO_READ);
 
     await types(world, terminal, ASK_ONE_COFFEE);
     await settle(world, terminal);

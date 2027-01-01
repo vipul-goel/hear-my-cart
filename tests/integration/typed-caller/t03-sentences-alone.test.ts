@@ -11,6 +11,7 @@ import {
   CONNECTED,
   ON_SCREEN,
   RICE_READBACK,
+  SAMPLE_READ,
   SENDING,
   WAITING_FOR_CASHIER,
   billNowShows,
@@ -92,6 +93,7 @@ describe('[T03] a whole call with sentences alone, typed at a terminal', () => {
     await answers(person, 'Yes.', WAITING_FOR_CASHIER);
     expect(await cashier.acceptPair()).toEqual(APPLIED);
     await person.sees(...agent(CONNECTED));
+    await person.sees(...agent(...SAMPLE_READ));
 
     await asksAround(person);
     await person.says(MAKE_IT_ONE, COFFEE_READBACK);

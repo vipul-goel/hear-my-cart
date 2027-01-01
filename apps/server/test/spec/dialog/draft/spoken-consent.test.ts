@@ -437,9 +437,13 @@ async function followTheTea(call: QuestionCall): Promise<void> {
   await call.answer('Follow the tea.');
 }
 
-/** An alert was sent just now: a line the call says by itself while the question waits. */
+/**
+ * An alert was sent just now: a line the call says by itself while the question waits. The shopper has
+ * nothing else read by itself, since a call that reads every item has no alert to say and waits with
+ * the item until the question was answered.
+ */
 async function alertSaid(setting: Setting): Promise<QuestionCall> {
-  const call = await armed(setting);
+  const call = await armed({ ...setting, readsNothing: true });
   await followTheTea(call);
   await call.untilArmed();
   call.heard();
@@ -503,12 +507,15 @@ describe.each(titledSettings())('[T06] %s: after an answer to the caller', (_tit
 describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, setting) => {
   interface Between {
     readonly title: string;
+    /** The shopper has nothing read by itself, so that the alert is told. */
+    readonly readsNothing?: true;
     readonly act: (call: QuestionCall) => Promise<void>;
     readonly lines: (call: QuestionCall) => readonly unknown[];
   }
   const BETWEEN: readonly Between[] = [
     {
       title: 'an alert about an item the caller follows',
+      readsNothing: true,
       act: async (call) => {
         await followTheTea(call);
         await call.untilArmed();
@@ -536,7 +543,7 @@ describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, s
 
   /** The line in between is said and heard, the guard window is over, and nothing else is said. */
   async function afterLine(between: Between): Promise<QuestionCall> {
-    const call = await armed(setting);
+    const call = await armed({ ...setting, readsNothing: between.readsNothing });
     await between.act(call);
     await call.pass(2_000);
     await call.untilArmed();
@@ -676,13 +683,29 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
     call.expectNothing();
   });
 
-  it('[T06] it ends also when the bill goes on changing with no line about it: "Please say yes or no." once, and then the time is up', async () => {
-    const call = await armed(setting);
+  /** For longer than the question waits, the cashier changes the tea every six seconds. */
+  async function teaGoesOnChanging(call: QuestionCall): Promise<void> {
     for (let round = 0; round < 12; round += 1) {
       call.fakes.register.setQuantity('TEA', 2 + (round % 2));
       await call.silence(6_000);
     }
+  }
+
+  it('[T06] it ends also when the bill goes on changing with no line about it: "Please say yes or no." once, and then the time is up', async () => {
+    const call = await armed({ ...setting, readsNothing: true });
+    await teaGoesOnChanging(call);
     expect(call.heard()).toEqual([SAY_YES_OR_NO, TIME_IS_UP[setting.kind]]);
+    call.expectNothing();
+    expect(call.gate()).toBe('none');
+  });
+
+  it('[T06][F03] where every change is read, the same is said and none of them is read before the time is up: they follow it', async () => {
+    const call = await armed(setting);
+    const asked = call.lines().length;
+    await teaGoesOnChanging(call);
+    expect(call.lines().slice(asked, asked + 2)).toEqual([SAY_YES_OR_NO, TIME_IS_UP[setting.kind]]);
+    expect(call.lines()[asked + 2]).toMatch(/^Tea\. (?:Two|Three) boxes now, /);
+    expect(call.heardBesideTheBill()).toEqual([SAY_YES_OR_NO, TIME_IS_UP[setting.kind]]);
     call.expectNothing();
     expect(call.gate()).toBe('none');
   });

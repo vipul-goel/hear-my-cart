@@ -9,6 +9,7 @@ import {
 import { loadConfig } from '../../config/index.js';
 import {
   ASK_ONE_COFFEE,
+  DEMO_READ,
   GUARD_MS,
   SCANNED_BY_MS,
   WORDS,
@@ -118,14 +119,15 @@ describe('[T06] a phone call beside a typed call', () => {
     await both(READBACK_MS);
     phone.press('1');
     typed.press('1');
-    // The simulated cashier of each demo scans the items one by one while nobody speaks.
+    // The simulated cashier of each demo scans the items one by one while nobody speaks, and each call
+    // reads them by itself.
     await both(SCANNED_BY_MS);
     // Both began to speak well after the demo started, and each call is told so before the words.
     typed.send({ type: 'typing' });
     await phone.speak(ASK_ONE_COFFEE, { pass: both });
     typed.say(ASK_ONE_COFFEE);
     await both();
-    const sofar = [WORDS.welcome, WORDS.soloStarted, WORDS.coffeeReadback];
+    const sofar = [WORDS.welcome, WORDS.soloStarted, ...DEMO_READ, WORDS.coffeeReadback];
     expect(heard()).toEqual(sofar);
     expect(typed.fresh()).toEqual(sofar);
 

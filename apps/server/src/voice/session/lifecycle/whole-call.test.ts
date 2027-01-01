@@ -13,6 +13,7 @@ import {
   type WiringWorld,
 } from '../../../wiring/test-support.js';
 import { createCallFlow } from '../../dialog/index.js';
+import { apartFromTheReading } from '../../dialog/reading/in-log/test-support.js';
 import { welcome } from '../../templates/index.js';
 import { messages } from '../../twilio/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
@@ -32,7 +33,8 @@ import type { CallSession, ScriptedPlaybackTracker } from '../types.js';
  * the voice plugin builds them, with a scripted playback tracker, so that a readback can be heard
  * to the end, and a socket that records what the caller is sent.
  *
- * What the caller hears is pinned as exact lists, in order. So is what the call's facades passed on
+ * What the caller hears is pinned as exact lists, in order, without what the call reads of the bill
+ * by itself, which is told apart by the log (`heard`). So is what the call's facades passed on
  * to the call while it handled one input, read as soon as that input has been handled: a status
  * the services announce inside that handling waits in the speech queue, and is said once the
  * handling has returned. When the lane ends, everything the call is sent is pinned: the lines, then
@@ -42,7 +44,7 @@ import type { CallSession, ScriptedPlaybackTracker } from '../types.js';
  * packets, is the first line on the bill.
  */
 
-const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
+const CONNECTED = 'Connected.';
 const ITEM_LINE =
   'Keypad menu. Instant coffee, two packets. Press 1 to choose it, 2 for the next item, or 0 to leave the menu.';
 const ACTION_LINE =
@@ -89,8 +91,8 @@ interface WholeCall {
   readonly session: CallSession;
   readonly tracker: ScriptedPlaybackTracker;
   readonly guardMs: number;
-  /** Every line the caller was sent, oldest first. */
-  heard(): string[];
+  /** Every line the caller was sent, oldest first, but for those of the reading of the bill. */
+  heard(): readonly string[];
   /** Every message the call was sent, lines and controls alike, oldest first. */
   sent(): OutboundRelayMessage[];
 }
@@ -228,7 +230,12 @@ async function linkedCall(): Promise<WholeCall> {
     session,
     tracker,
     guardMs: config.timing.consentGuardMs,
-    heard: () => port.sent.flatMap((message) => (message.type === 'text' ? [message.token] : [])),
+    heard: () => {
+      const lines = port.sent.flatMap((message) =>
+        message.type === 'text' ? [message.token] : [],
+      );
+      return apartFromTheReading(world.capture.records(), call.handle, lines).said;
+    },
     sent: () => [...port.sent],
   };
   session.start();

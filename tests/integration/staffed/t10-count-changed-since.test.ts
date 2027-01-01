@@ -12,6 +12,7 @@ import {
   confirmedSince,
   expectOutcomeOnce,
   expectUntouched,
+  hearUntilSilent,
   markLane,
   openTwoLanes,
   totalLine,
@@ -72,11 +73,9 @@ async function openWithTold(way: Way): Promise<Met> {
   return met;
 }
 
-/** What is playing is heard out, and nothing follows it. */
+/** What is playing is heard out, and nothing follows it but what is read of the bill. */
 async function expectSilence({ world, a: { caller } }: Met): Promise<void> {
-  const { coalesceMs, alertQuietMs } = world.config.timing;
-  await caller.hearOut();
-  await world.pass(coalesceMs + alertQuietMs);
+  await hearUntilSilent(world, caller);
   expect(caller.heard(), 'nothing more is said').toEqual([]);
 }
 
@@ -103,8 +102,9 @@ describe('[T10] the count has changed since the caller was told', () => {
     expect(await caller.press('7')).toEqual([confirmedSince(TWO_PACKETS_SHOWN)]);
     await expectSilence(met);
 
+    // Scanned under that answer: the packet is read right after it, and is what 7 says from then on.
+    expect(await caller.press('7')).toEqual([confirmedSince(TWO_PACKETS_SHOWN)]);
     await scanCoffee(met, 3);
-    await expectSilence(met);
     expect(await caller.press('7')).toEqual([confirmedSince(THREE_PACKETS_SHOWN)]);
     await expectSilence(met);
     expectStillMet(met, BY_HAND);

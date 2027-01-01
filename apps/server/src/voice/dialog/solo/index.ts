@@ -63,14 +63,15 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  *
  * Whether the review total is still to be said is told by `reviewTotalSaid` and the speech queue. One
  * that was rendered with its offer and its total, on a checkout marked ready, is told, and counts as
- * said, also if it then could not be sent. Any other is not told: one said without its offer, without
- * a total, or on a checkout no longer marked ready, and one never said, because it could not be
- * queued or worded. None of these stays in the queue, so when nothing waits there none is to come.
- * But when another line waits behind this one as it is about to be sent, such a review total still
- * counts as to come, and the outcome is said without this line. That lasts until a review total is
- * next told as said, and holds only for a line that was queued before the review total was announced.
+ * said, also if it then could not be sent. The offer is to read every item, or to say the words
+ * again. Any other is not told: one said without its offer, without a total, or on a checkout no
+ * longer marked ready, and one never said, because it could not be queued or worded. None of these
+ * stays in the queue, so when nothing waits there none is to come. But when another line waits behind
+ * this one as it is about to be sent, such a review total still counts as to come, and the outcome is
+ * said without this line. That lasts until a review total is next told as said, and holds only for a
+ * line that was queued before the review total was announced.
  *
- * The closing quiet. Each time the review total was said with its repeat offer on a checkout marked
+ * The closing quiet. Each time the review total was said with its offer on a checkout marked
  * ready, a countdown starts, in place of one still running: `SOLO_END_QUIET_MS` from the time by
  * which the lines said so far have been spoken. That time is an estimate, and where the call's
  * playback tracker reports a line as finished it counts from the report (`SoloCall.spokenBy`). A
@@ -80,7 +81,9 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  * event tracker gives such reports; with the fail-closed tracker, the default, the estimate stands.
  *
  * When the countdown runs out, the time by which the lines have been spoken is looked at again, and
- * if more was said meanwhile the countdown goes on until the quiet after that is over too. Then the
+ * if more was said meanwhile the countdown goes on until the quiet after that is over too. While the
+ * reading of the bill has something left to say (`SoloCall.readingOver`), it is looked at again every
+ * `READING_HELD_MS`, so that no call ends before its caller has heard every item. Then the
  * closing words are said and the call ends, but only if nothing is left open: the call is not over,
  * no confirmation waits for its answer, no request is open, and the bill can be read and is still
  * marked ready. When one of these does not hold, or cannot be read, the call goes on. Anything that
@@ -98,6 +101,8 @@ export const REVIEW_AT_LATEST_MS = 30_000;
 export const REVIEW_HELD_MS = 250;
 /** How long after an offer to withdraw was seen to have ended a review may begin. */
 export const OFFER_ANSWERED_MS = 50;
+/** How soon a closing quiet that the reading of the bill holds back is looked at again. */
+export const READING_HELD_MS = 250;
 
 /** What the dialog works with, given as the call enters its solo demo. */
 export interface SoloCall {
@@ -119,11 +124,22 @@ export interface SoloCall {
    */
   readonly spokenBy: () => number;
   /**
+   * The same time for the scans, on a call that reads its bill: a line that the caller cuts off is
+   * over at the cut, with all that was sent before it, and a key ends what was being said within half
+   * a second, but for a line sent less than a second before the key. So the next item is not kept
+   * waiting for words that nobody hears. Absent: `spokenBy`.
+   */
+  readonly heardBy?: () => number;
+  /**
    * True while the caller's latest words are still being worked out: they went to the resolver, and
    * its answer has not been acted on yet. False once a later input has taken their place.
    */
   readonly workingOut: () => boolean;
-  /** Whether the reading of the bill has nothing left to say and no line of it is being said. Absent: true. */
+  /**
+   * Whether the reading of the bill has nothing left to say and no line of it is being said. The total
+   * that follows a pause of the scans counts from the end of that pause (`BILL_TOTAL_PAUSE_MS`), so
+   * that the next scan does not wait for a total after every item. Absent: true.
+   */
   readonly readingOver?: () => boolean;
   /**
    * Queues the lines in order and ends the call when the words say so, as the conversation does with
@@ -156,8 +172,8 @@ export interface SoloDialog {
    */
   reviewBegan?(): void;
   /**
-   * The review total was just said with its repeat offer, in words ("Say repeat to hear it again.")
-   * or with the key ("Press 7 to hear it again."), on a checkout
+   * The review total was just said with its offer, "Shall I read every item?", or the key that says
+   * it again while no such question can be asked ("Press 7 to hear it again."), on a checkout
    * that is marked ready, its total stated. Told each time: for 8, for 7 or a repeat asked for in
    * speech, and for a copy sent again after a platform error. Not told for a review total said
    * without the offer, without a total, or on a checkout no longer marked ready, nor for the total
@@ -341,6 +357,10 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
         return;
       }
       if (!nothingOpen(call)) return;
+      if (call.readingOver?.() === false) {
+        countdown = scheduler.schedule(READING_HELD_MS, ranOut);
+        return;
+      }
       log(
         'info',
         'soloQuietOver',

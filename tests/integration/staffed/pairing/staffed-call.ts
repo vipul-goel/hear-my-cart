@@ -19,6 +19,10 @@ import type {
 import { amountInWords } from '@hear-my-cart/server/voice/templates';
 import { expect, vi } from 'vitest';
 
+import {
+  apartFromTheReading,
+  type SaidApart,
+} from '../../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
 import type { TestApp } from '../../../support/harness.js';
 import {
   waitToSpeakMs,
@@ -86,8 +90,8 @@ export function readbackOf(lane: WatchedLane): string {
   return `That is ${lane.lane} at ${STORE}. Shall I connect you?`;
 }
 
-/** The line when the cashier accepts the pending caller. */
-export const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
+/** The line when the cashier accepts the pending caller. The bill is read by itself after it. */
+export const CONNECTED = 'Connected.';
 
 /** The fixed prompt for speech at the welcome that chooses nothing. */
 export const SPEECH_AT_WELCOME =
@@ -137,10 +141,12 @@ export interface StaffedCall {
   readonly relayToken: string;
   /** Everything the bus delivered for the call from the moment it was dialled, in order. */
   readonly delivered: CallMessage[];
+  /** Every line of the call, what it read of its bill by itself (F03) apart from the others. */
+  readonly lines: () => SaidApart;
   /**
-   * How many of the call's lines, and of its bus deliveries, the test has observed so far. `heard`
-   * and `newDeliveries` return everything after these and move them, so no line or delivery falls
-   * between two observations.
+   * How many of the call's lines, without what it read by itself, and of its bus deliveries, the test
+   * has observed so far. `heard` and `newDeliveries` return everything after these and move them, so
+   * no line or delivery falls between two observations.
    */
   readonly cursor: { lines: number; delivered: number };
 }
@@ -323,6 +329,7 @@ export async function dial(world: StaffedWorld, number: string): Promise<Staffed
     handle,
     relayToken,
     delivered,
+    lines: () => apartFromTheReading(testApp.capture.records(), handle, call.utterances()),
     cursor: { lines: 1, delivered: 0 },
   };
   world.calls.push(staffed);
@@ -365,10 +372,11 @@ export function advance(world: StaffedWorld, ms: number): Promise<void> {
 
 /**
  * Every line the call heard since the test last observed its lines, which it now has: the
- * cursor moves to the end.
+ * cursor moves to the end. What the call read of its bill by itself is left out, and it fails when a
+ * line of that stood between a question and its yes.
  */
 export function heard(staffed: StaffedCall): string[] {
-  const lines = staffed.call.utterances().slice(staffed.cursor.lines);
+  const lines = staffed.lines().said.slice(staffed.cursor.lines);
   staffed.cursor.lines += lines.length;
   return lines;
 }
@@ -524,7 +532,7 @@ export function expectNoProductText(world: StaffedWorld, lines: readonly string[
   }
 }
 
-/** Every line the call heard before "Connected. ...", or every line when it never connected. */
+/** Every line the call heard before "Connected.", or every line when it never connected. */
 export function linesBeforeLink(staffed: StaffedCall): string[] {
   const lines = staffed.call.utterances();
   const linked = lines.indexOf(CONNECTED);
@@ -612,8 +620,10 @@ export function keyFormsOf(key: string): string[] {
 
 /**
  * The checks every test ends with:
- * - every line each call heard was observed by the test (`heard`), so none escaped an exact check;
- * - no line any call heard before "Connected. ..." holds product text;
+ * - every line each call heard was observed by the test (`heard`), so none escaped an exact check,
+ *   but for what a call read of its bill by itself, of which no line stood between a question and its
+ *   yes;
+ * - no line any call heard before "Connected." holds product text;
  * - no caller speech reached the intent provider (no log line with the message `intent proposal`);
  * - the log holds no caller number in any form, no caller key or part of one (`keyFormsOf`),
  *   no code, no digits of a lane label, no call identifier, relay token, account or signing secret,

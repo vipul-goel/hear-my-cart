@@ -197,12 +197,14 @@ describe('[T02] 8 and 9 on a staffed call', () => {
     const shop = await openShop();
     const { world } = shop;
     const staffed = await linkedParty(world);
-    await askAndSend(world, staffed, ONE_COFFEE);
-    await staffed.caller.hearOut();
     expectNoSimulatedCashier(shop);
 
+    // The demo first: its goods are scanned and read one by one, and a request has two minutes.
     const solo = await startDemo(shop, NUMBER_B);
     expect(shop.simulatedCashiers(), 'the count sees one when there is one').toBe(1);
+    await askAndSend(world, staffed, ONE_COFFEE);
+    await staffed.caller.hearOut();
+    expect(shop.simulatedCashiers(), 'a request on the staffed call builds none').toBe(1);
     await sendInDemo(shop, solo, ONE_COFFEE);
     const before = stateOf(world, staffed.cashier, staffed.caller);
     // No time passes at the keys: a review that begins by itself would need five seconds.

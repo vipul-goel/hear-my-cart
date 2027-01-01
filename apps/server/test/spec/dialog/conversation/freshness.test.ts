@@ -8,7 +8,6 @@ import {
   type TestRegister,
 } from '../../../../src/services/query/test-support.js';
 import {
-  conversationParts,
   createConversationFlow,
   type ConversationParts,
 } from '../../../../src/voice/dialog/controller/index.js';
@@ -38,6 +37,7 @@ import {
 import {
   GUARD_MS,
   QUIET_MS,
+  partsWithoutReading,
   sendRemovalOfFirstItem,
   soloCall,
   staffedCall,
@@ -63,7 +63,9 @@ import { aboutItem, replyWith, scriptModel } from './call-support.js';
  *
  * The calls are the controller's test calls on the sample bill: two packets of instant coffee, one
  * bag of rice, one loaf of bread and one packet of tea, ₹1,140. Everything said before a list
- * starts was said long ago, unless the test says otherwise.
+ * starts was said long ago, unless the test says otherwise. They read nothing of the bill by
+ * themselves, so that the lists hold these two lines alone. How they stand beside the reading of the
+ * bill has tests of its own (`dialog/reading/in-a-call/`).
  */
 
 /** The feed-loss notice, word for word. */
@@ -167,7 +169,7 @@ async function laneCall(): Promise<{ h: ConversationHarness; register: TestRegis
     flow: (deps) => {
       const query = createQueryFacade({ catalog: register.catalog, source: register.source });
       const routed: DialogDeps = { ...deps, facades: { ...deps.facades, query } };
-      return createConversationFlow(routed, conversationParts(routed));
+      return createConversationFlow(routed, partsWithoutReading(routed));
     },
   });
   calls.push(h);
