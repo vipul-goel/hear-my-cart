@@ -46,9 +46,18 @@ import {
   UNCERTAIN_AFTER_MS,
   cardFor,
   createRequestBook,
+  isAddItemDraftEntry,
+  isLineBoundDraftEntry,
+  isLineBoundEntry,
+  isLineDraftEntry,
+  isLineRequestEntry,
   reduceRequests,
   type CardFacts,
   type DraftEntry,
+  type ItemNow,
+  type LineDraftAction,
+  type LineDraftEntry,
+  type LineRequestEntry,
   type Proposal,
   type RequestAction,
   type RequestBook,
@@ -290,6 +299,14 @@ export const SUBJECTS: Readonly<Record<SubjectName, Subject>> = {
  * The driver
  */
 
+/** The entry as a request of one of the four line kinds; throws for an addition or a topic. */
+export function lineRequestEntry(entry: RequestEntry): LineRequestEntry {
+  if (!isLineRequestEntry(entry)) {
+    throw new Error(`the request is of kind ${entry.request.kind}, not one of the four line kinds`);
+  }
+  return entry;
+}
+
 export interface StepRecord {
   readonly action: RequestAction;
   readonly before: RequestBook;
@@ -374,28 +391,53 @@ export class Driver {
     return [...this.#timers.keys()].sort();
   }
 
-  /** The open request; throws when none is open. */
-  get open(): RequestEntry {
+  /** The open request, of any kind; throws when none is open. */
+  get openEntry(): RequestEntry {
     if (this.book.open === null) throw new Error('no request is open');
     return this.book.open;
   }
 
-  /** The newest request of the book, open or closed, or null. */
-  latest(): RequestEntry | null {
+  /** The open request, which must be of one of the four line kinds; throws otherwise. */
+  get open(): LineRequestEntry {
+    return lineRequestEntry(this.openEntry);
+  }
+
+  /** The newest request of the book, of any kind, open or closed, or null. */
+  latestEntry(): RequestEntry | null {
     return this.book.open ?? this.book.closed.at(-1) ?? null;
   }
 
-  /** The newest request of the book; throws when there is none. */
-  get request(): RequestEntry {
-    const entry = this.latest();
+  /** The newest request of the book, open or closed, or null; throws unless of a line kind. */
+  latest(): LineRequestEntry | null {
+    const entry = this.latestEntry();
+    return entry === null ? null : lineRequestEntry(entry);
+  }
+
+  /** The newest request of the book, of any kind; throws when there is none. */
+  get requestEntry(): RequestEntry {
+    const entry = this.latestEntry();
     if (entry === null) throw new Error('the book holds no request');
     return entry;
   }
 
-  /** The current draft; throws when there is none. */
-  get draft(): DraftEntry {
+  /** The newest request of the book, which must be of one of the four line kinds. */
+  get request(): LineRequestEntry {
+    return lineRequestEntry(this.requestEntry);
+  }
+
+  /** The current draft, of any kind; throws when there is none. */
+  get draftEntry(): DraftEntry {
     if (this.book.draft === null) throw new Error('the book holds no draft');
     return this.book.draft;
+  }
+
+  /** The current draft, which must be of one of the four line kinds; throws otherwise. */
+  get draft(): LineDraftEntry {
+    const entry = this.draftEntry;
+    if (!isLineDraftEntry(entry)) {
+      throw new Error(`the draft is of kind ${entry.draft.kind}, not one of the four line kinds`);
+    }
+    return entry;
   }
 
   /** Every announcement queued so far, with the time of its step. */
@@ -457,10 +499,7 @@ export type ActionOf<T extends RequestAction['type']> = Extract<
 >;
 export type DecisionType = 'discuss' | 'decline' | 'closeReview' | 'withdraw';
 
-export function draftFor(
-  subject: Subject,
-  basketState: BasketState = 'SCANNING',
-): ActionOf<'draft'> {
+export function draftFor(subject: Subject, basketState: BasketState = 'SCANNING'): LineDraftAction {
   return {
     type: 'draft',
     line: subject.line,
@@ -470,38 +509,85 @@ export function draftFor(
   };
 }
 
-/** Submits the driver's current draft with the line it was read back from. */
+/** The revision of the basket an addition of these tests is read back and sent at. */
+export const SENT_REVISION = 5;
+
+/** An item the register shows no active line of, in a basket at `revision`. */
+export function itemAbsent(revision: number = SENT_REVISION): ItemNow {
+  return { activeLine: null, revision };
+}
+
+/** An item the register shows this active line of, in a basket at `revision`. */
+export function itemOnBill(line: Line, revision: number = SENT_REVISION): ItemNow {
+  return { activeLine: line, revision };
+}
+
+/**
+ * Submits the driver's current draft with its target as it was read back: the line of a draft
+ * bound to one, no active line for an addition, nothing for a topic alone.
+ */
 export function submitDraft(
   driver: Driver,
   basketState: BasketState = 'SCANNING',
 ): ActionOf<'submit'> {
   const entry = driver.book.draft;
   if (entry === null) throw new Error('no draft to submit');
-  return { type: 'submit', draftId: entry.draft.draftId, line: entry.line, basketState };
+  const { draftId } = entry.draft;
+  if (isLineBoundDraftEntry(entry)) {
+    return { type: 'submit', draftId, line: entry.line, basketState };
+  }
+  if (isAddItemDraftEntry(entry)) {
+    return { type: 'submit', draftId, item: itemAbsent(), basketState };
+  }
+  return { type: 'submit', draftId, basketState };
 }
 
 /** A cashier decision or a withdrawal on the open request, at its current version. */
 export function decisionOn(driver: Driver, type: DecisionType): ActionOf<DecisionType> {
-  const { request } = driver.open;
+  const { request } = driver.openEntry;
   return { type, requestId: request.requestId, expectedVersion: request.version };
 }
 
+/** The line the open request is bound to, as it was submitted; throws when it has none. */
+function boundLine(driver: Driver): Line {
+  const entry = driver.openEntry;
+  if (!isLineBoundEntry(entry)) {
+    throw new Error(`a request of kind ${entry.request.kind} is bound to no line`);
+  }
+  return entry.line;
+}
+
 /** Approval of the open request at its current version, with the bound line as it was submitted. */
-export function approvalOf(driver: Driver, line: Line = driver.open.line): ActionOf<'approve'> {
-  const { request } = driver.open;
+export function approvalOf(driver: Driver, line: Line = boundLine(driver)): ActionOf<'approve'> {
+  const { request } = driver.openEntry;
   return { type: 'approve', requestId: request.requestId, expectedVersion: request.version, line };
 }
 
+/** Approval of the open addition at its current version, with its item as the register shows it. */
+export function approvalOfAddition(
+  driver: Driver,
+  item: ItemNow = itemAbsent(SENT_REVISION + 1),
+): ActionOf<'approve'> {
+  const { request } = driver.openEntry;
+  return { type: 'approve', requestId: request.requestId, expectedVersion: request.version, item };
+}
+
+/** Approval of the open request at its current version, naming nothing on the bill. */
+export function approvalOfTopic(driver: Driver): ActionOf<'approve'> {
+  const { request } = driver.openEntry;
+  return { type: 'approve', requestId: request.requestId, expectedVersion: request.version };
+}
+
 export function receiptOf(driver: Driver): RequestAction {
-  return { type: 'receipt', requestId: driver.open.request.requestId };
+  return { type: 'receipt', requestId: driver.openEntry.request.requestId };
 }
 
 export function settlementOf(driver: Driver, settlement: Settlement): RequestAction {
-  return { type: 'settle', requestId: driver.open.request.requestId, settlement };
+  return { type: 'settle', requestId: driver.openEntry.request.requestId, settlement };
 }
 
 /** Drafts and submits a request for `subject`, leaving it QUEUED. */
-export function submitted(driver: Driver, subject: Subject): RequestEntry {
+export function submitted(driver: Driver, subject: Subject): LineRequestEntry {
   driver.apply(draftFor(subject));
   driver.apply(submitDraft(driver));
   return driver.open;
@@ -663,7 +749,10 @@ export function entryProblems(entries: readonly (RequestEntry | null)[]): string
             `card ${entry.request.requestId}`,
             RequestCardSchema.safeParse(cardFor(entry)),
           ),
-          ...problem(`line ${entry.line.lineId}`, LineSchema.safeParse(entry.line)),
+          // Only a request bound to a line holds one; an addition and a topic alone hold none.
+          ...(isLineBoundEntry(entry)
+            ? problem(`line ${entry.line.lineId}`, LineSchema.safeParse(entry.line))
+            : []),
         ],
   );
 }

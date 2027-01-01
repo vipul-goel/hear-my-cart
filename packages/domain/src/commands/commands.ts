@@ -1,5 +1,5 @@
 /**
- * The four guarded register commands. The rules are in `api.ts`.
+ * The five guarded register commands. The rules are in `api.ts`.
  *
  * Choices this implementation makes where the contract leaves room:
  * - `applyCommand` adds one guard of its own, the basket generation, and leaves every other guard
@@ -7,8 +7,8 @@
  *   anything else a command object carries (a price, a discount, a total, a relative change) is
  *   never read.
  * - A refusal is the basket module's reason as it is. The basket module refuses a line edit, a
- *   scan or a sample load only with reasons a command can have; `notScanning` or `notReady` from
- *   one of them would be a programming mistake and is thrown.
+ *   scan, an addition or a sample load only with reasons a command can have; `notScanning` or
+ *   `notReady` from one of them would be a programming mistake and is thrown.
  * - A command of any other type is a programming mistake and is thrown.
  * - The result, its effects and every effect part are frozen. The events are the basket module's
  *   drafts, published as they are, in their order; the `reviewWithdrawn` announcement comes after
@@ -16,6 +16,7 @@
  */
 import type { Basket } from '@hear-my-cart/contracts';
 import {
+  addItem,
   applyLineOffer,
   loadSample,
   scanItem,
@@ -71,8 +72,18 @@ function operate(
         { lineId: command.lineId, expectedLineVersion: command.expectedLineVersion },
         command.commandId,
       );
+    case 'AddItem':
+      return addItem(
+        basket,
+        catalog,
+        { sku: command.sku, variant: command.variant, quantity: command.absoluteQuantity },
+        command.commandId,
+        ctx.ids,
+      );
     default:
-      throw new Error('A register command is LoadSample, Scan, SetQuantity or ApplyRiceOffer.');
+      throw new Error(
+        'A register command is LoadSample, Scan, SetQuantity, ApplyRiceOffer or AddItem.',
+      );
   }
 }
 
@@ -112,8 +123,11 @@ export const applyCommand: ApplyCommand = (basket, command, catalog, ctx) => {
 
 export const classifyRejection: ClassifyRejection = (rejection) => {
   switch (rejection) {
+    // `itemOnBill`: the item of an addition came on the bill first, so the bill changed under the
+    // request, as it does when a bound line changes or is removed.
     case 'lineChanged':
     case 'lineRemoved':
+    case 'itemOnBill':
       return 'lineChanged';
     case 'staleGeneration':
     case 'basketClosed':

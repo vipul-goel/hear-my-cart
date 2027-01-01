@@ -324,7 +324,8 @@ describe('a forced rejection', () => {
     const failures = COMMAND_REJECTIONS.filter(
       (rejection) => classifyRejection(rejection) !== 'lineChanged',
     );
-    expect(failures).toHaveLength(COMMAND_REJECTIONS.length - 2);
+    // Three rejections read as a line change: a changed line, a removed line, an item on the bill.
+    expect(failures).toHaveLength(COMMAND_REJECTIONS.length - 3);
     for (const rejection of failures) {
       const rig = new Checkout();
       rig.submit(COFFEE_TO_ONE);

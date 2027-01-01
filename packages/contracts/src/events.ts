@@ -57,14 +57,19 @@ export const SampleLoadedPayloadSchema = z.strictObject({
 });
 export type SampleLoadedPayload = z.infer<typeof SampleLoadedPayloadSchema>;
 
-/** What changed a line. */
-export const LINE_CHANGE_CAUSES = ['scan', 'setQuantity', 'riceOffer'] as const;
+/**
+ * What changed a line: a scan, an absolute quantity, the rice offer, or `addItem`, the approved
+ * addition of an item that had no active line. An addition has a cause of its own because it can
+ * create a line with a quantity above one, which a scan never does.
+ */
+export const LINE_CHANGE_CAUSES = ['scan', 'setQuantity', 'riceOffer', 'addItem'] as const;
 export const LineChangeCauseSchema = z.enum(LINE_CHANGE_CAUSES);
 export type LineChangeCause = z.infer<typeof LineChangeCauseSchema>;
 
 /**
- * One register write changed one line. `before` is null only when a scan created the line. A line
- * set to zero stays as a tombstone, so `after` is always present.
+ * One register write changed one line. `before` is null only when the write created the line: a
+ * scan of an item with no active line, and always an addition, which never changes a line that is
+ * there. A line set to zero stays as a tombstone, so `after` is always present.
  */
 export const LineChangedPayloadSchema = z
   .strictObject({
@@ -76,14 +81,21 @@ export const LineChangedPayloadSchema = z
   })
   .superRefine((payload, ctx) => {
     if (payload.before === null) {
-      if (payload.cause !== 'scan') {
+      if (payload.cause !== 'scan' && payload.cause !== 'addItem') {
         ctx.addIssue({
           code: 'custom',
           path: ['before'],
-          message: 'only a scan creates a line',
+          message: 'only a scan or an addition creates a line',
         });
       }
       return;
+    }
+    if (payload.cause === 'addItem') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['before'],
+        message: 'an addition creates a line and never changes one that is there',
+      });
     }
     if (payload.before.lineId !== payload.after.lineId) {
       ctx.addIssue({

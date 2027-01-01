@@ -15,6 +15,7 @@ const STATED: Record<CommandRejection, RejectionClass> = {
   notAtRevisionZero: 'registerRejected',
   emptySample: 'registerRejected',
   unknownItem: 'registerRejected',
+  itemOnBill: 'lineChanged',
   lineNotFound: 'registerRejected',
   lineChanged: 'lineChanged',
   lineRemoved: 'lineChanged',
@@ -49,10 +50,10 @@ describe('classifyRejection', () => {
     expect(new Set(classes)).toEqual(new Set(['lineChanged', ...FAILED_REASONS]));
   });
 
-  it('[T09] only a changed or removed line reads as the line having changed', () => {
+  it('[T09] only a changed or removed line, or an item that came on the bill before its addition, reads as the line having changed', () => {
     const lineChanges = COMMAND_REJECTIONS.filter(
       (rejection) => classifyRejection(rejection) === 'lineChanged',
     );
-    expect(lineChanges).toEqual(['lineChanged', 'lineRemoved']);
+    expect(lineChanges).toEqual(['itemOnBill', 'lineChanged', 'lineRemoved']);
   });
 });

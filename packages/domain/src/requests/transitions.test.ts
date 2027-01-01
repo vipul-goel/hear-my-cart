@@ -10,6 +10,7 @@ import { REQUEST_DEADLINES, type Effect } from '../effects.js';
 import { draftTimer, requestTimer } from './deadlines.js';
 import {
   findRequest,
+  type LineRequestEntry,
   type RequestAction,
   type RequestBook,
   type RequestEntry,
@@ -28,6 +29,7 @@ import {
   draftFor,
   driveTo,
   effectProblems,
+  lineRequestEntry,
   observe,
   snapshot,
   specifiedEdge,
@@ -292,7 +294,8 @@ function actionFor(name: ActionName, driver: Driver, subject: Subject): RequestA
   const target = driver.latest();
   const requestId = target?.request.requestId ?? UNKNOWN_REQUEST_ID;
   const expectedVersion = target?.request.version ?? 1;
-  const draft = driver.book.draft;
+  // The drafts of these tables are of the four line kinds: the draft is read as one.
+  const draft = driver.book.draft === null ? null : driver.draft;
   const draftId = draft?.draft.draftId ?? UNKNOWN_DRAFT_ID;
   switch (name) {
     case 'draft':
@@ -376,7 +379,8 @@ function statusChangeProblems(
     problems.push(`version ${String(request.version)}, expected ${String(version)}`);
   }
   if (before !== null) {
-    const kept = (entry: RequestEntry): string =>
+    // These tables drive requests of the four line kinds only: each entry is read as one.
+    const kept = (entry: LineRequestEntry): string =>
       snapshot([
         entry.request.requestId,
         entry.request.lineId,
@@ -387,7 +391,9 @@ function statusChangeProblems(
         entry.line,
         entry.facts,
       ]);
-    if (kept(before) !== kept(after)) problems.push('the binding of the request changed');
+    if (kept(lineRequestEntry(before)) !== kept(lineRequestEntry(after))) {
+      problems.push('the binding of the request changed');
+    }
   }
   const cards = effects.flatMap((effect) => (effect.type === 'card' ? [effect] : []));
   const card = cards[0];

@@ -37,7 +37,7 @@ import {
   type CommandId,
   type Line,
   type LineId,
-  type Request,
+  type LineRequest,
   type RequestId,
   type RequestObservedLine,
   type RequestStatus,
@@ -74,9 +74,15 @@ import {
 } from '../../../src/kernel/index.js';
 import type { LaneRefusal, LaneState } from '../../../src/lane/api.js';
 import { reduceLane } from '../../../src/lane/index.js';
-import type { PendingReason, ReconcileInput, Verdict } from '../../../src/reconcile/api.js';
+import type {
+  Observed,
+  PendingReason,
+  ReconcileInput,
+  Verdict,
+} from '../../../src/reconcile/api.js';
 import { reconcile } from '../../../src/reconcile/index.js';
 import type {
+  LineRequestEntry,
   Proposal,
   RequestAction,
   RequestBook,
@@ -87,6 +93,7 @@ import {
   PRE_APPROVAL_EXPIRY_MS,
   createRequestBook,
   findRequest,
+  isLineRequestEntry,
   reduceRequests,
 } from '../../../src/requests/index.js';
 import {
@@ -202,6 +209,7 @@ const PENDING_REASONS: Readonly<Record<PendingReason, true>> = {
   notOpen: true,
   otherBasket: true,
   sourceStale: true,
+  nothingToSettle: true,
   lineMissing: true,
   unchanged: true,
   awaitingResult: true,
@@ -209,10 +217,25 @@ const PENDING_REASONS: Readonly<Record<PendingReason, true>> = {
   unconfirmed: true,
 };
 
-function expectObservedBoundLine(input: ReconcileInput, observed: RequestObservedLine): void {
+/**
+ * The scenarios here ask for the four kinds of request that are bound to a line: the request of
+ * an entry is read as one of them, and anything else is a mistake of the scenario.
+ */
+function lineEntryOf(entry: RequestEntry): LineRequestEntry {
+  if (!isLineRequestEntry(entry)) {
+    throw new Error(`the request ${entry.request.requestId} is not bound to a line`);
+  }
+  return entry;
+}
+
+function lineRequestOf(entry: RequestEntry): LineRequest {
+  return lineEntryOf(entry).request;
+}
+
+function expectObservedBoundLine(input: ReconcileInput, observed: Observed): void {
   RequestObservedLineSchema.parse(observed);
   expect(observed, 'the observed line is the bound line as the snapshot shows it').toEqual(
-    observedIn(input.snapshot, input.entry.request.lineId),
+    observedIn(input.snapshot, lineRequestOf(input.entry).lineId),
   );
 }
 
@@ -408,12 +431,12 @@ export class ServerModel {
   }
 
   /** A request of this book, open or closed, with its bound line and card facts. */
-  entry(requestId: RequestId): RequestEntry {
-    return must(findRequest(this.#book, requestId), `the request ${requestId}`);
+  entry(requestId: RequestId): LineRequestEntry {
+    return lineEntryOf(must(findRequest(this.#book, requestId), `the request ${requestId}`));
   }
 
-  request(requestId: RequestId): Request {
-    return this.entry(requestId).request;
+  request(requestId: RequestId): LineRequest {
+    return lineRequestOf(this.entry(requestId));
   }
 
   status(requestId: RequestId): RequestStatus {
@@ -443,7 +466,7 @@ export class ServerModel {
   }
 
   /** Drafts a request for an item's active line and sends it through the consent gate's submit. */
-  send(sku: string, proposal: Proposal, offer: number | null = null): Request {
+  send(sku: string, proposal: Proposal, offer: number | null = null): LineRequest {
     const line = this.line(sku);
     expectApplied(
       this.dispatch({
@@ -460,11 +483,11 @@ export class ServerModel {
       this.dispatch({ type: 'submit', draftId, line, basketState: this.basket.state }),
       'The submit',
     );
-    return must(this.#book.open, 'the open request').request;
+    return lineRequestOf(must(this.#book.open, 'the open request'));
   }
 
   /** Sends a request and brings it to an unapproved open status, DELIVERED by default. */
-  open(sku: string, proposal: Proposal, options: OpenOptions = {}): Request {
+  open(sku: string, proposal: Proposal, options: OpenOptions = {}): LineRequest {
     const status = options.status ?? 'DELIVERED';
     const { requestId } = this.send(sku, proposal, options.offer ?? null);
     if (status !== 'QUEUED') {

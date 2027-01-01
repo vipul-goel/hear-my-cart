@@ -18,16 +18,20 @@ import {
   VersionSchema,
 } from './ids.js';
 import {
+  AddQuantitySchema,
   BasketSchema,
   BasketStateSchema,
   ExpiredReasonSchema,
   FailedReasonSchema,
   LanePairingStatusSchema,
+  LineRequestKindSchema,
   LineSchema,
+  LineTopicSchema,
   PairingVoidReasonSchema,
-  RequestKindSchema,
   RequestStatusSchema,
+  RequestTopicSchema,
   VerifiedOriginSchema,
+  isTopicRequestStatus,
 } from './records.js';
 import type { RequestKind, RequestStatus } from './records.js';
 
@@ -189,7 +193,10 @@ export const CardRenderedCommandSchema = z.strictObject({
   ...cardCommand,
 });
 
-/** Approves the exact operation bound to the card. */
+/**
+ * Approves the exact operation bound to the card: the change of a line, or the addition of the
+ * card's item. Refused on a price review and on a topic, which have nothing to apply.
+ */
 export const ApplyRequestCommandSchema = z.strictObject({
   type: z.literal('ApplyRequest'),
   ...cardCommand,
@@ -207,7 +214,10 @@ export const DeclineCommandSchema = z.strictObject({
   ...cardCommand,
 });
 
-/** Reviewed, no change: closes a review without adjustment. */
+/**
+ * Reviewed, no change: closes a review without adjustment. On a topic card it marks the topic as
+ * done. Either way nothing on the bill changes.
+ */
 export const CloseReviewCommandSchema = z.strictObject({
   type: z.literal('CloseReview'),
   ...cardCommand,
@@ -409,26 +419,85 @@ export type CardAction = z.infer<typeof CardActionSchema>;
 /** Statuses in which the cashier can still act on a card. */
 const ACTIONABLE_STATUSES: ReadonlySet<RequestStatus> = new Set(['QUEUED', 'DELIVERED', 'DISCUSS']);
 
+/**
+ * The controls a card of each kind may offer while the cashier can still act. `ApplyRequest` is
+ * the change on a quantity, removal or discount card and the addition on an addition card;
+ * `CloseReview` closes a review with no change and marks a topic as done.
+ */
 const CARD_ACTIONS_BY_KIND: Readonly<Record<RequestKind, ReadonlySet<CardAction>>> = {
   setQuantity: new Set(['ApplyRequest', 'Discuss', 'Decline']),
   remove: new Set(['ApplyRequest', 'Discuss', 'Decline']),
   priceReview: new Set(['CloseReview', 'Discuss', 'Decline']),
   discountReview: new Set(['ApplyRequest', 'CloseReview', 'Discuss', 'Decline']),
+  addItem: new Set(['ApplyRequest', 'Discuss', 'Decline']),
+  topic: new Set(['CloseReview', 'Discuss', 'Decline']),
 };
 
+type AddCardIssue = (path: (string | number)[], message: string) => void;
+
+/** What every card shows of the request's outcome. */
+interface CardOutcome {
+  readonly status: RequestStatus;
+  readonly origin: string | null;
+  readonly expiredReason: string | null;
+  readonly failedReason: string | null;
+}
+
+/** An origin or a reason is shown exactly in the status it belongs to. */
+function outcomeIssues(card: CardOutcome, add: AddCardIssue): void {
+  if ((card.status === 'VERIFIED') !== (card.origin !== null)) {
+    add(['origin'], 'an origin is shown exactly when the request is VERIFIED');
+  }
+  if ((card.status === 'EXPIRED') !== (card.expiredReason !== null)) {
+    add(['expiredReason'], 'a reason is shown exactly when the request is EXPIRED');
+  }
+  if ((card.status === 'FAILED') !== (card.failedReason !== null)) {
+    add(['failedReason'], 'a reason is shown exactly when the request is FAILED');
+  }
+}
+
 /**
- * A request card. Its stable ID is the request ID: one card per request, re-sent unchanged after a
- * reconnect. It holds what the screen shows and the bindings a cashier action must match.
+ * Each control is listed once, and only a control of the card's kind while the cashier can still
+ * act. Returns the controls listed.
  */
-export const RequestCardSchema = z
+function actionIssues(
+  card: {
+    readonly kind: RequestKind;
+    readonly status: RequestStatus;
+    readonly actions: readonly CardAction[];
+  },
+  add: AddCardIssue,
+): ReadonlySet<CardAction> {
+  const allowed = ACTIONABLE_STATUSES.has(card.status)
+    ? CARD_ACTIONS_BY_KIND[card.kind]
+    : new Set<CardAction>();
+  const seen = new Set<CardAction>();
+  card.actions.forEach((action, index) => {
+    if (seen.has(action)) add(['actions', index], 'each action is listed once');
+    seen.add(action);
+    if (!allowed.has(action)) {
+      add(['actions', index], `${action} is not available on this card in its status`);
+    }
+  });
+  return seen;
+}
+
+/** The item name a card shows, as the register shows it, for example "Instant coffee". */
+export const CardItemNameSchema = z.string().min(1).max(80);
+
+/**
+ * The card of a request of one of the four kinds that change or review a line. It holds what the
+ * screen shows and the bindings a cashier action must match.
+ */
+export const LineRequestCardSchema = z
   .strictObject({
     /** The card's stable ID. */
     requestId: RequestIdSchema,
     generation: GenerationSchema,
     requestVersion: VersionSchema,
-    kind: RequestKindSchema,
+    kind: LineRequestKindSchema,
     /** Item name as shown on the register, for example "Instant coffee". */
-    itemName: z.string().min(1).max(80),
+    itemName: CardItemNameSchema,
     size: SizeLabelSchema,
     unitPricePaise: PaiseSchema.positive(),
     /**
@@ -479,27 +548,9 @@ export const RequestCardSchema = z
     if (card.kind !== 'discountReview' && card.offerDiscountPaise !== null) {
       add(['offerDiscountPaise'], 'only a discount review card shows an offer');
     }
-    if ((card.status === 'VERIFIED') !== (card.origin !== null)) {
-      add(['origin'], 'an origin is shown exactly when the request is VERIFIED');
-    }
-    if ((card.status === 'EXPIRED') !== (card.expiredReason !== null)) {
-      add(['expiredReason'], 'a reason is shown exactly when the request is EXPIRED');
-    }
-    if ((card.status === 'FAILED') !== (card.failedReason !== null)) {
-      add(['failedReason'], 'a reason is shown exactly when the request is FAILED');
-    }
+    outcomeIssues(card, add);
 
-    const allowed = ACTIONABLE_STATUSES.has(card.status)
-      ? CARD_ACTIONS_BY_KIND[card.kind]
-      : new Set<CardAction>();
-    const seen = new Set<CardAction>();
-    card.actions.forEach((action, index) => {
-      if (seen.has(action)) add(['actions', index], 'each action is listed once');
-      seen.add(action);
-      if (!allowed.has(action)) {
-        add(['actions', index], `${action} is not available on this card in its status`);
-      }
-    });
+    const seen = actionIssues(card, add);
     if (
       card.kind === 'discountReview' &&
       card.offerDiscountPaise === null &&
@@ -508,6 +559,117 @@ export const RequestCardSchema = z
       add(['actions'], 'a discount review applies a change only when an offer is available');
     }
   });
+export type LineRequestCard = z.infer<typeof LineRequestCardSchema>;
+
+/**
+ * The card of a request to add an item of the store. It shows the item with the catalog's price
+ * and how many to add. The item has no line on the bill, so the card names none and shows no
+ * existing quantity.
+ */
+export const AddItemCardSchema = z
+  .strictObject({
+    /** The card's stable ID. */
+    requestId: RequestIdSchema,
+    generation: GenerationSchema,
+    requestVersion: VersionSchema,
+    kind: z.literal('addItem'),
+    /** Item name as shown on the register, for example "Filter coffee". */
+    itemName: CardItemNameSchema,
+    size: SizeLabelSchema,
+    /** The catalog's unit price of the item. */
+    unitPricePaise: PaiseSchema.positive(),
+    /** How many to add: the quantity the new line is to show. */
+    requestedQuantity: AddQuantitySchema,
+    status: RequestStatusSchema,
+    /** Set exactly when the status is VERIFIED. */
+    origin: VerifiedOriginSchema.nullable(),
+    /** Set exactly when the status is EXPIRED. */
+    expiredReason: ExpiredReasonSchema.nullable(),
+    /** Set exactly when the status is FAILED. */
+    failedReason: FailedReasonSchema.nullable(),
+    /** The controls currently enabled. Empty once approved or closed. */
+    actions: z.array(CardActionSchema),
+  })
+  .superRefine((card, ctx) => {
+    const add: AddCardIssue = (path, message) => ctx.addIssue({ code: 'custom', path, message });
+    if (card.status === 'REVIEWED_NO_CHANGE') {
+      add(['status'], 'an addition is approved or declined, never closed with no change');
+    }
+    outcomeIssues(card, add);
+    actionIssues(card, add);
+  });
+export type AddItemCard = z.infer<typeof AddItemCardSchema>;
+
+/** The fields of a topic card besides what the topic is about. It shows no price and no quantity. */
+const topicCardFields = {
+  /** The card's stable ID. */
+  requestId: RequestIdSchema,
+  generation: GenerationSchema,
+  requestVersion: VersionSchema,
+  kind: z.literal('topic'),
+  status: RequestStatusSchema,
+  /** A topic is never VERIFIED. */
+  origin: z.null(),
+  /** Set exactly when the status is EXPIRED. */
+  expiredReason: ExpiredReasonSchema.nullable(),
+  /** A topic is never FAILED. */
+  failedReason: z.null(),
+  /** The controls currently enabled. Empty once closed. */
+  actions: z.array(CardActionSchema),
+};
+
+/** The rules of a topic card: a topic changes nothing on the bill, so nothing approves it. */
+function topicCardIssues(
+  card: CardOutcome & { readonly kind: 'topic'; readonly actions: readonly CardAction[] },
+  add: AddCardIssue,
+): void {
+  if (!isTopicRequestStatus(card.status)) {
+    add(['status'], `a topic changes nothing on the bill, so it is never ${card.status}`);
+  }
+  outcomeIssues(card, add);
+  actionIssues(card, add);
+}
+
+/** The card of a topic about an item that is on the bill: the topic, the item and its line. */
+export const LineTopicCardSchema = z
+  .strictObject({
+    ...topicCardFields,
+    topic: LineTopicSchema,
+    /** Item name as shown on the register, for example "Tea". */
+    itemName: CardItemNameSchema,
+    size: SizeLabelSchema,
+    /** The line the topic is about, so that the screen can mark it. */
+    lineId: LineIdSchema,
+  })
+  .superRefine((card, ctx) => {
+    topicCardIssues(card, (path, message) => ctx.addIssue({ code: 'custom', path, message }));
+  });
+export type LineTopicCard = z.infer<typeof LineTopicCardSchema>;
+
+/** The card of a topic alone: the topic, and nothing of the bill. */
+export const PlainTopicCardSchema = z
+  .strictObject({
+    ...topicCardFields,
+    topic: RequestTopicSchema,
+  })
+  .superRefine((card, ctx) => {
+    topicCardIssues(card, (path, message) => ctx.addIssue({ code: 'custom', path, message }));
+  });
+export type PlainTopicCard = z.infer<typeof PlainTopicCardSchema>;
+
+/**
+ * A request card. Its stable ID is the request ID: one card per request, re-sent unchanged after a
+ * reconnect. One member per binding, each strict: a line request, an addition, a topic about a
+ * line, or a topic alone.
+ */
+export const RequestCardSchema = z.discriminatedUnion('kind', [
+  LineRequestCardSchema,
+  AddItemCardSchema,
+  // The two topic members share their kind: this picks them apart, and each is strict.
+  z
+    .looseObject({ kind: z.literal('topic') })
+    .pipe(z.union([LineTopicCardSchema, PlainTopicCardSchema])),
+]);
 export type RequestCard = z.infer<typeof RequestCardSchema>;
 
 /** A new card: shown with a visual indicator, a live announcement and an optional chime. */

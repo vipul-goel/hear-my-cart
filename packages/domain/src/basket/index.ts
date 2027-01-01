@@ -1,6 +1,7 @@
 export * from './api.js';
 export {
   activeLineFor,
+  addItem,
   applyLineOffer,
   closeBasket,
   createBasket,

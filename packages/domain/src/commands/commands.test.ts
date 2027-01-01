@@ -1,6 +1,7 @@
-import { LineIdSchema, type Basket } from '@hear-my-cart/contracts';
+import { LineIdSchema, type Basket, type RequestId } from '@hear-my-cart/contracts';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
+  addItem,
   applyLineOffer,
   loadSample,
   scanItem,
@@ -11,6 +12,7 @@ import {
 import type { Result } from '../kernel/index.js';
 import {
   applyCommand,
+  type AddItemCommand,
   type ApplyRiceOfferCommand,
   type LoadSampleCommand,
   type RegisterCommand,
@@ -76,6 +78,14 @@ function basketOperation(
         { lineId: command.lineId, expectedLineVersion: command.expectedLineVersion },
         command.commandId,
       );
+    case 'AddItem':
+      return addItem(
+        basket,
+        CATALOG,
+        { sku: command.sku, variant: command.variant, quantity: command.absoluteQuantity },
+        command.commandId,
+        ids,
+      );
   }
 }
 
@@ -106,7 +116,12 @@ function commandsFor(s: Scene, basket: Basket): RegisterCommand[] {
     s.scan(TEA),
     s.scan(FILTER_COFFEE),
     s.scan('XYZ'),
+    s.addItem('XYZ', 1),
   ];
+  // An addition of an item with no line, of one with an active line and of one that was removed.
+  for (const sku of [FILTER_COFFEE, COFFEE, BREAD]) {
+    for (const quantity of [0, 1, 2, 99, 100, -1, 1.5]) commands.push(s.addItem(sku, quantity));
+  }
   for (const target of basket.lines) {
     for (const quantity of [0, 1, 2, 3, 99, 100, -1, 1.5]) {
       commands.push(s.setQuantity(target, quantity));
@@ -121,7 +136,7 @@ function commandsFor(s: Scene, basket: Basket): RegisterCommand[] {
   return commands;
 }
 
-describe('the four commands of the register', () => {
+describe('the five commands of the register', () => {
   it('[T03] LoadSample adds the four sample lines at revision 0 as one sampleLoaded event', () => {
     const s = scene();
     const empty = s.empty();
@@ -241,6 +256,91 @@ describe('the four commands of the register', () => {
     expect(line(two, RICE)).toMatchObject({ quantity: 2, discountPaise: RICE_OFFER_PAISE });
     expect(line(two, RICE).extendedNetPaise).toBe(76_000);
   });
+
+  it('[F07] AddItem creates one new line of an item that has no active line, at the catalogue price, as one lineChanged event with cause addItem', () => {
+    const s = scene();
+    const sample = s.sample();
+    const command = s.addItem(FILTER_COFFEE, 2);
+    const result = s.apply(sample, command);
+    const added = line(result.basket, FILTER_COFFEE);
+    expect(added).toMatchObject({
+      sku: FILTER_COFFEE,
+      variant: 'std',
+      version: 1,
+      size: '200 g',
+      quantity: 2,
+      unitPricePaise: 26_000,
+      discountPaise: 0,
+      extendedNetPaise: 52_000,
+    });
+    expect(sample.lines.some((existing) => existing.lineId === added.lineId)).toBe(false);
+    expect(result.basket.lines).toEqual([...sample.lines, added]);
+    expect(result.basket.totalPaise).toBe(sample.totalPaise + 52_000);
+    expect(result.basket.revision).toBe(sample.revision + 1);
+    const events = publishedEvents(result.effects);
+    expect(events.map((event) => event.kind)).toEqual(['lineChanged']);
+    expect(events[0]?.payload).toEqual({
+      cause: 'addItem',
+      before: null,
+      after: added,
+      totalPaise: result.basket.totalPaise,
+      commandId: command.commandId,
+    });
+  });
+
+  it('[F07] AddItem is refused with a name of its own while the item has an active line, whatever the quantity', () => {
+    const s = scene();
+    const sample = s.sample();
+    const before = snapshotOf(sample);
+    for (const quantity of [1, 2, 3, 99]) {
+      expect(s.refuse(sample, s.addItem(COFFEE, quantity))).toBe('itemOnBill');
+    }
+    const added = s.apply(sample, s.addItem(FILTER_COFFEE, 2)).basket;
+    expect(s.refuse(added, s.addItem(FILTER_COFFEE, 2))).toBe('itemOnBill');
+    expect(added.lines.filter((l) => l.sku === FILTER_COFFEE)).toHaveLength(1);
+    expect(snapshotOf(sample)).toBe(before);
+  });
+
+  it('[F07] AddItem after a removal of the same item creates a new line and leaves the removed line as it was', () => {
+    const s = scene();
+    const sample = s.sample();
+    const bread = line(sample, BREAD);
+    const removed = s.apply(sample, s.setQuantity(bread, 0)).basket;
+    const tombstone = lineById(removed, bread.lineId);
+    const result = s.apply(removed, s.addItem(BREAD, 3));
+    const added = line(result.basket, BREAD);
+    expect(added.lineId).not.toBe(bread.lineId);
+    expect(added).toMatchObject({ version: 1, quantity: 3, unitPricePaise: 10_000 });
+    expect(lineById(result.basket, bread.lineId)).toEqual(tombstone);
+    expect(result.basket.lines).toHaveLength(removed.lines.length + 1);
+    expect(publishedEvents(result.effects)[0]?.payload).toMatchObject({
+      cause: 'addItem',
+      before: null,
+      after: added,
+    });
+  });
+
+  it('[F07] AddItem is refused for a closed basket, an unknown item, and a quantity that is not 1 to 99, in that order', () => {
+    const s = scene();
+    const sample = s.sample();
+    expect(s.refuse(closed(sample), s.addItem('XYZ', 0))).toBe('basketClosed');
+    expect(s.refuse(closed(sample), s.addItem(FILTER_COFFEE, 1))).toBe('basketClosed');
+    expect(s.refuse(sample, s.addItem('XYZ', 0))).toBe('unknownItem');
+    expect(s.refuse(sample, s.addItem('XYZ', 1))).toBe('unknownItem');
+    const otherVariant = { ...s.addItem(FILTER_COFFEE, 1), variant: 'large' };
+    expect(s.refuse(sample, otherVariant)).toBe('unknownItem');
+    expect(s.refuse(sample, s.addItem(COFFEE, 0))).toBe('itemOnBill');
+    for (const quantity of [0, 100, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(s.refuse(sample, s.addItem(FILTER_COFFEE, quantity))).toBe('quantityOutOfRange');
+    }
+    for (const quantity of [1, 99]) {
+      const added = s.apply(sample, s.addItem(FILTER_COFFEE, quantity)).basket;
+      expect(line(added, FILTER_COFFEE).quantity).toBe(quantity);
+    }
+    expect(s.refuse(s.empty(), s.addItem(FILTER_COFFEE, 1, { generation: 2 }))).toBe(
+      'staleGeneration',
+    );
+  });
 });
 
 describe('guards', () => {
@@ -286,6 +386,8 @@ describe('guards', () => {
           s.setQuantity(target, 1, binding),
           s.setQuantity(target, 100, { ...binding, version: target.version + 9 }),
           s.applyOffer(target, binding),
+          s.addItem(FILTER_COFFEE, 1, binding),
+          s.addItem('XYZ', 100, binding),
         ]) {
           const result = applyCommand(basket, command, CATALOG, s.ctx);
           expect(result, `${name} ${JSON.stringify(binding)} ${command.type}`).toEqual({
@@ -356,10 +458,17 @@ describe('guards', () => {
       s.scan(FILTER_COFFEE),
       s.setQuantity(line(sample, COFFEE), 1),
       s.applyOffer(line(sample, RICE)),
+      s.addItem(FILTER_COFFEE, 2),
     ]) {
       const loaded = { ...plain, ...smuggled } as unknown as RegisterCommand;
       expect(applyWithSeed(sample, loaded, 11)).toEqual(applyWithSeed(sample, plain, 11));
     }
+    const added = s.apply(sample, { ...s.addItem(FILTER_COFFEE, 2), ...smuggled }).basket;
+    expect(line(added, FILTER_COFFEE)).toMatchObject({
+      quantity: 2,
+      unitPricePaise: 26_000,
+      discountPaise: 0,
+    });
     const offered = s.apply(sample, s.applyOffer(line(sample, RICE))).basket;
     expect(line(offered, RICE).discountPaise).toBe(RICE_OFFER_PAISE);
     const scanned = s.apply(sample, s.scan(FILTER_COFFEE)).basket;
@@ -376,8 +485,12 @@ describe('guards', () => {
     expectTypeOf<keyof ApplyRiceOfferCommand>().toEqualTypeOf<
       Scope | 'lineId' | 'expectedLineVersion'
     >();
+    expectTypeOf<keyof AddItemCommand>().toEqualTypeOf<
+      Scope | 'sku' | 'variant' | 'absoluteQuantity'
+    >();
+    expectTypeOf<AddItemCommand['requestId']>().toEqualTypeOf<RequestId>();
     expectTypeOf<RegisterCommand['type']>().toEqualTypeOf<
-      'LoadSample' | 'Scan' | 'SetQuantity' | 'ApplyRiceOffer'
+      'LoadSample' | 'Scan' | 'SetQuantity' | 'ApplyRiceOffer' | 'AddItem'
     >();
   });
 
@@ -401,6 +514,7 @@ describe('effects', () => {
       s.setQuantity(line(sample, COFFEE), 1),
       s.setQuantity(line(sample, BREAD), 0),
       s.applyOffer(line(sample, RICE)),
+      s.addItem(FILTER_COFFEE, 2),
     ]) {
       const expected = basketOperation(sample, command, 13);
       const actual = applyWithSeed(sample, command, 13);
@@ -421,6 +535,7 @@ describe('effects', () => {
       s.setQuantity(line(readyBasket, COFFEE), 1),
       s.setQuantity(line(readyBasket, BREAD), 0),
       s.applyOffer(line(readyBasket, RICE)),
+      s.addItem(FILTER_COFFEE, 2),
     ]) {
       const result = s.apply(readyBasket, command);
       expect(result.basket.state).toBe('SCANNING');

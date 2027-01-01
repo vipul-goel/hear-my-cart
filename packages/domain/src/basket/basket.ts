@@ -20,6 +20,7 @@ import {
 } from '../money/index.js';
 import type {
   ActiveLineFor,
+  AddItem,
   ApplyLineOffer,
   BasketChange,
   BasketEventDraft,
@@ -187,7 +188,7 @@ type Edit =
   | {
       readonly kind: 'lineChanged';
       readonly cause: LineChangeCause;
-      /** Null only when a scan created the line. */
+      /** Null only when the edit created the line: a scan, or an addition. */
       readonly before: Line | null;
       readonly after: Line;
     };
@@ -368,6 +369,35 @@ export const scanItem: ScanItem = (basket, catalog, sku, commandId, ids) => {
     basket,
     [...basket.lines, created.value],
     { kind: 'lineChanged', cause: 'scan', before: null, after: created.value },
+    commandId,
+  );
+};
+
+export const addItem: AddItem = (basket, catalog, input, commandId, ids) => {
+  if (!isEditable(basket.state)) return err('basketClosed');
+  const item = catalog.item(input.sku, input.variant);
+  if (item === null) return err('unknownItem');
+  // The guard of an addition: it creates a line and never adds to one that is there.
+  if (activeLineFor(basket, item.sku, item.variant) !== null) return err('itemOnBill');
+  const quantity = toQuantity(input.quantity);
+  if (!quantity.ok || quantity.value === 0) return err('quantityOutOfRange');
+
+  // A new line, even when a removed line of the same item is still kept.
+  const created = buildLine({
+    lineId: ids.lineId(),
+    sku: item.sku,
+    variant: item.variant,
+    version: 1,
+    size: item.size,
+    quantity: quantity.value,
+    unitPricePaise: item.unitPricePaise,
+    discountPaise: ZERO_PAISE,
+  });
+  if (!created.ok) return created;
+  return commitEdit(
+    basket,
+    [...basket.lines, created.value],
+    { kind: 'lineChanged', cause: 'addItem', before: null, after: created.value },
     commandId,
   );
 };

@@ -296,6 +296,7 @@ const MEANING = {
   basketClosed: 'basketClosed',
   lineChanged: 'lineChanged',
   lineRemoved: 'lineChanged',
+  itemOnBill: 'lineChanged',
   quantityOutOfRange: 'quantityOutOfRange',
   offerNotApplicable: 'offerNotApplicable',
   notAtRevisionZero: 'registerRejected',

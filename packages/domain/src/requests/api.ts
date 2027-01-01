@@ -7,20 +7,35 @@
  *   DELIVERED, DISCUSS, APPROVED_PENDING, UNCERTAIN). Closed requests stay in `closed`.
  * - Every request the reducer produces passes `RequestSchema`; every card passes
  *   `RequestCardSchema`; every event draft passes the contracts event schemas once numbered.
- * - Draft: refused while a request is open (`requestOpen`), on a CLOSED basket (`basketClosed`),
- *   on a tombstone (`lineNotActive`), for a quantity outside 0 to 99 (`quantityOutOfRange`) and
- *   for the quantity the line already has (`noChange`: no draft, no card). An absolute quantity of
- *   zero is a removal. A new draft replaces the previous one. A draft lives `DRAFT_EXPIRY_MS` and
- *   is discarded by its deadline, by `discardDraft` (2, pause, target changed, the end of the
- *   call's link) and by `terminate`. Speech alone never discards a draft; the gate owns the
- *   readback state and the book's copy stays `reading`. A draft has expired once `ctx.now` reaches
- *   its `expiresAt`, even before its deadline is delivered: a submit at or after that time is
- *   `draftExpired`.
+ * - Six kinds of request, bound to one of three things. The four line kinds (quantity, removal,
+ *   price review, discount review) and a topic about an item on the bill are bound to a line. An
+ *   addition is bound to an item of the store that has no active line. A topic alone is bound to
+ *   nothing on the bill. All six share one lifecycle: one open request, the same statuses,
+ *   receipt, deadlines, withdrawal, expiry and card. `draft`, `submit` and `approve` take what
+ *   the register shows of the target now: the line; the item's active line (or null) with the
+ *   basket revision; or nothing.
+ * - Draft: refused while a request is open (`requestOpen`) and on a CLOSED basket
+ *   (`basketClosed`), whatever its kind. A new draft replaces the previous one. A draft lives
+ *   `DRAFT_EXPIRY_MS` and is discarded by its deadline, by `discardDraft` (2, pause, target
+ *   changed, the end of the call's link) and by `terminate`. Speech alone never discards a draft;
+ *   the gate owns the readback state and the book's copy stays `reading`. A draft has expired
+ *   once `ctx.now` reaches its `expiresAt`, even before its deadline is delivered: a submit at or
+ *   after that time is `draftExpired`.
+ *   - Bound to a line: refused on a tombstone (`lineNotActive`), for a quantity outside 0 to 99
+ *     (`quantityOutOfRange`) and for the quantity the line already has (`noChange`: no draft, no
+ *     card). An absolute quantity of zero is a removal. A topic about a line names one of
+ *     `LINE_TOPICS` (`notAllowed` otherwise).
+ *   - An addition: refused when the catalog does not list the item (`unknownItem`), when the
+ *     item has an active line (`itemOnBill`: more of an item on the bill is a quantity request
+ *     for its line), and for a quantity outside 1 to 99 (`quantityOutOfRange`).
+ *   - A topic alone names one of `REQUEST_TOPICS` (`notAllowed` otherwise).
  * - Submit (the consent gate accepted a fresh 1): only the stored draft, before it expires, with
- *   the target line still at the draft's line ID and version (`targetChanged` otherwise) and no
- *   request open. It creates the request QUEUED at `FIRST_REQUEST_VERSION`, mints its ID, emits
- *   the new card, publishes `requestChanged`, announces it, and starts the receipt-notice and
- *   pre-approval-expiry timers.
+ *   no request open and the target as the draft was read back from (`targetChanged` otherwise):
+ *   the line still at the draft's line ID and version; the item of an addition still without an
+ *   active line; for a topic alone, no target. It creates the request QUEUED at
+ *   `FIRST_REQUEST_VERSION`, mints its ID, emits the new card, publishes `requestChanged`,
+ *   announces it, and starts the receipt-notice and pre-approval-expiry timers. An addition
+ *   records the basket revision it was sent at.
  * - Transitions are exactly those of the lifecycle table: receipt QUEUED to DELIVERED; Check with
  *   shopper, approve, decline, withdraw and close review from QUEUED, DELIVERED or DISCUSS;
  *   deadlines; settlement; terminate. Every other pair of state and action changes no status: it
@@ -34,15 +49,18 @@
  * - A second receipt, and Check with shopper while already in DISCUSS, are ignored. A receipt
  *   changes only a QUEUED request: in any other state it is ignored and never moves a request back
  *   to DELIVERED.
- * - Approve: refused for a price review and for a discount review without an offer
- *   (`notAllowed`), and when the bound line is no longer at the expected version
- *   (`lineChanged`; the server then reconciles). It mints the command ID, emits exactly one bound
- *   command (`SetQuantity` to the absolute target, zero for a removal, or `ApplyRiceOffer`),
- *   cancels the pre-approval timers and starts the approved-notice and uncertain timers.
- * - Close review: price and discount reviews only, giving REVIEWED_NO_CHANGE. Closing a review
- *   rests on the version check alone: it reads no line and records no observed line. The check
- *   that nothing changed on the bill is made when the outcome is spoken (docs/TRD.md section 6.6,
- *   and EC-APPR-17 in docs/EDGE_CASES.md).
+ * - Approve: refused for a price review, for a discount review without an offer and for a topic
+ *   (`notAllowed`), and when the bound line is no longer at the expected version or the item of
+ *   an addition has an active line (`lineChanged`; the server then reconciles). It mints the
+ *   command ID, emits exactly one bound command (`SetQuantity` to the absolute target, zero for a
+ *   removal; `ApplyRiceOffer`; or `AddItem` with the item and the quantity asked for), cancels
+ *   the pre-approval timers and starts the approved-notice and uncertain timers. Nothing else
+ *   emits a command, and a topic never does.
+ * - Close review: price and discount reviews, and topics, giving REVIEWED_NO_CHANGE; for a topic
+ *   it is the cashier's "done". An addition is approved or declined, never closed this way
+ *   (`notAllowed`). Closing rests on the version check alone: it reads no line and records no
+ *   observed line. The check that nothing changed on the bill is made when the outcome is spoken
+ *   (docs/TRD.md section 6.6, and EC-APPR-17 in docs/EDGE_CASES.md).
  * - Deadlines (constants, never configuration): receipt notice 5 s after QUEUED, announced only
  *   if still QUEUED; pre-approval expiry 120 s after QUEUED, not reset by DISCUSS, giving EXPIRED
  *   (timeout); approved notice 2 s after approval, announced only if still APPROVED_PENDING and
@@ -53,6 +71,12 @@
  *   origin, `stale` and `failed`. A `verified` verdict needs an observed line at a later version
  *   than expected that meets the request (`meetsRequest`); a `stale` one an observed line at a
  *   later version that does not meet the request (`meetsRequest`). Anything else is `unproven`.
+ *   - An addition is settled by what a snapshot later than the revision it was sent at shows of
+ *     its item. `verified` needs an active line of the item with exactly the quantity asked for
+ *     (`meetsAddition`). `stale` needs an active line with another quantity, or, after approval
+ *     only, no active line. Anything else is `unproven`.
+ *   - A topic is never settled: every verdict for it is `unproven`, so it is never VERIFIED,
+ *     STALE or FAILED, whatever the bill shows.
  * - Terminate (call ended, lane reset, lane cancelled): discards the draft; a request without a
  *   cashier approval becomes EXPIRED with that reason; an APPROVED_PENDING or UNCERTAIN request
  *   stays open for reconciliation and is never expired. Its deadlines, status changes, card
@@ -100,15 +124,32 @@
  *   reused.
  */
 import type {
+  AddItemCard,
+  AddItemDraft,
+  AddItemRequest,
   BasketState,
-  Draft,
   DraftId,
   Line,
+  LineDraft,
+  LineRequest,
+  LineRequestCard,
+  LineTopic,
+  LineTopicCard,
+  LineTopicDraft,
+  LineTopicRequest,
+  PlainTopicCard,
+  PlainTopicDraft,
+  PlainTopicRequest,
   Quantity,
-  Request,
   RequestCard,
   RequestId,
+  RequestObservedItem,
   RequestObservedLine,
+  RequestTopic,
+  Revision,
+  SizeLabel,
+  Sku,
+  Variant,
   Version,
 } from '@hear-my-cart/contracts';
 import type { BasketScope, DomainContext, DraftTimer, RequestTimer, Step } from '../effects.js';
@@ -127,12 +168,32 @@ export const PRE_APPROVAL_EXPIRY_MS = 120_000;
 /** The version of a newly submitted request. */
 export const FIRST_REQUEST_VERSION = 1;
 
-/** What the shopper asked for, before it is bound to a line version. */
+/** What the shopper asked of a line, before it is bound to a line version. */
 export type Proposal =
   | { readonly kind: 'setQuantity'; readonly quantity: Quantity }
   | { readonly kind: 'remove' }
   | { readonly kind: 'priceReview' }
   | { readonly kind: 'discountReview' };
+
+/** A topic for the cashier about an item that is on the bill. */
+export interface LineTopicProposal {
+  readonly kind: 'topic';
+  readonly topic: LineTopic;
+}
+
+/** An item of the store to add, and how many: the quantity its new line is to show, 1 to 99. */
+export interface AddItemProposal {
+  readonly kind: 'addItem';
+  readonly sku: Sku;
+  readonly variant: Variant;
+  readonly quantity: Quantity;
+}
+
+/** A topic for the cashier that names nothing on the bill. */
+export interface PlainTopicProposal {
+  readonly kind: 'topic';
+  readonly topic: RequestTopic;
+}
 
 /** What a card shows that the line does not hold, taken from the catalog by the caller. */
 export interface CardFacts {
@@ -145,19 +206,82 @@ export interface CardFacts {
   readonly offerDiscountPaise: number | null;
 }
 
-/** The draft with the line it was read back from. */
-export interface DraftEntry {
-  readonly draft: Draft;
+/** What the card of an addition shows of its item, taken from the catalog by the caller. */
+export interface ItemFacts {
+  /** The item name as the register shows it. */
+  readonly itemName: string;
+  readonly size: SizeLabel;
+  /** The catalog's unit price, in paise. */
+  readonly unitPricePaise: number;
+}
+
+/** What the register shows now of the item an addition names. */
+export interface ItemNow {
+  /** The item's active line (quantity above zero), or null when the bill has none. */
+  readonly activeLine: Line | null;
+  /** The revision of the basket this was read from. */
+  readonly revision: Revision;
+}
+
+/** A draft of one of the four line kinds, with the line it was read back from. */
+export interface LineDraftEntry {
+  readonly draft: LineDraft;
   readonly line: Line;
   readonly facts: CardFacts;
 }
 
-/** A submitted request with the line it is bound to, as it was at submission, and its card facts. */
-export interface RequestEntry {
-  readonly request: Request;
+/** A draft of a topic about a line, with the line it was read back from. */
+export interface LineTopicDraftEntry {
+  readonly draft: LineTopicDraft;
   readonly line: Line;
   readonly facts: CardFacts;
 }
+
+/** A draft of an addition, with what its card will show of the item. It has no line. */
+export interface AddItemDraftEntry {
+  readonly draft: AddItemDraft;
+  readonly facts: ItemFacts;
+}
+
+/** A draft of a topic alone. It has no line and no item. */
+export interface PlainTopicDraftEntry {
+  readonly draft: PlainTopicDraft;
+}
+
+/** The draft with what it was read back from: one member per binding. */
+export type DraftEntry =
+  LineDraftEntry | LineTopicDraftEntry | AddItemDraftEntry | PlainTopicDraftEntry;
+
+/** A request of one of the four line kinds with its bound line, as it was at submission. */
+export interface LineRequestEntry {
+  readonly request: LineRequest;
+  readonly line: Line;
+  readonly facts: CardFacts;
+}
+
+/** A topic about a line with that line, as it was at submission. */
+export interface LineTopicEntry {
+  readonly request: LineTopicRequest;
+  readonly line: Line;
+  readonly facts: CardFacts;
+}
+
+/** An addition with what its card shows of the item. It has no line. */
+export interface AddItemEntry {
+  readonly request: AddItemRequest;
+  readonly facts: ItemFacts;
+}
+
+/** A topic alone. It has no line and no item. */
+export interface PlainTopicEntry {
+  readonly request: PlainTopicRequest;
+}
+
+/**
+ * A submitted request with what it is bound to and its card facts: one member per binding. Only
+ * the first two have a `line`; the guards of this module say which member an entry is.
+ */
+export type RequestEntry = LineRequestEntry | LineTopicEntry | AddItemEntry | PlainTopicEntry;
 
 export interface RequestBook extends BasketScope {
   readonly draft: DraftEntry | null;
@@ -179,37 +303,104 @@ export type DraftDiscardReason = 'cancelled' | 'paused' | 'targetChanged';
 /** Why every unapproved request and draft of the book ends. */
 export type TerminateReason = 'callEnded' | 'laneReset' | 'laneCancelled';
 
+/** Prepares a draft bound to a line, from the target line as the register shows it now. */
+export interface LineDraftAction {
+  readonly type: 'draft';
+  readonly line: Line;
+  readonly proposal: Proposal | LineTopicProposal;
+  readonly facts: CardFacts;
+  readonly basketState: BasketState;
+}
+
+/**
+ * Prepares a draft of an addition. `item` is what the register shows of the item now; `facts` is
+ * what the catalog says of it, or null when the catalog does not list it.
+ */
+export interface ItemDraftAction {
+  readonly type: 'draft';
+  readonly item: ItemNow;
+  readonly proposal: AddItemProposal;
+  readonly facts: ItemFacts | null;
+  readonly basketState: BasketState;
+}
+
+/** Prepares a draft of a topic alone. Nothing of the bill is read for it. */
+export interface TopicDraftAction {
+  readonly type: 'draft';
+  readonly proposal: PlainTopicProposal;
+  readonly basketState: BasketState;
+}
+
+/** The consent gate accepted a fresh 1 for this draft. `line` is the target line now. */
+export interface LineSubmitAction {
+  readonly type: 'submit';
+  readonly draftId: DraftId;
+  readonly line: Line;
+  readonly basketState: BasketState;
+}
+
+/** The consent gate accepted a fresh 1 for a draft of an addition. `item` is its item now. */
+export interface ItemSubmitAction {
+  readonly type: 'submit';
+  readonly draftId: DraftId;
+  readonly item: ItemNow;
+  readonly basketState: BasketState;
+}
+
+/** The consent gate accepted a fresh 1 for a draft of a topic alone. */
+export interface TopicSubmitAction {
+  readonly type: 'submit';
+  readonly draftId: DraftId;
+  readonly basketState: BasketState;
+}
+
+/** The cashier approved the exact operation. `line` is the bound line now. */
+export interface LineApproveAction {
+  readonly type: 'approve';
+  readonly requestId: RequestId;
+  readonly expectedVersion: Version;
+  readonly line: Line;
+}
+
+/** The cashier approved an addition. `item` is what the register shows of its item now. */
+export interface ItemApproveAction {
+  readonly type: 'approve';
+  readonly requestId: RequestId;
+  readonly expectedVersion: Version;
+  readonly item: ItemNow;
+}
+
+/** An approval of a request that is bound to nothing on the bill. Always refused: `notAllowed`. */
+export interface TopicApproveAction {
+  readonly type: 'approve';
+  readonly requestId: RequestId;
+  readonly expectedVersion: Version;
+}
+
+/**
+ * `draft`, `submit` and `approve` are each a union by what the request is bound to. The member
+ * says what the register shows of that target now: `line`, `item`, or neither. A `submit` or
+ * `approve` whose member does not fit the draft or request is refused (`targetChanged`,
+ * `lineChanged`), so a caller that cannot read the target sends nothing.
+ */
 export type RequestAction =
-  /** Prepares a draft from the target line as the register shows it now. */
-  | {
-      readonly type: 'draft';
-      readonly line: Line;
-      readonly proposal: Proposal;
-      readonly facts: CardFacts;
-      readonly basketState: BasketState;
-    }
+  | LineDraftAction
+  | ItemDraftAction
+  | TopicDraftAction
   | {
       readonly type: 'discardDraft';
       readonly draftId: DraftId;
       readonly reason: DraftDiscardReason;
     }
-  /** The consent gate accepted a fresh 1 for this draft. `line` is the target line now. */
-  | {
-      readonly type: 'submit';
-      readonly draftId: DraftId;
-      readonly line: Line;
-      readonly basketState: BasketState;
-    }
+  | LineSubmitAction
+  | ItemSubmitAction
+  | TopicSubmitAction
   /** The paired register rendered the card, or the simulated inbox accepted it. */
   | { readonly type: 'receipt'; readonly requestId: RequestId }
   | { readonly type: 'discuss'; readonly requestId: RequestId; readonly expectedVersion: Version }
-  /** The cashier approved the exact operation. `line` is the bound line now. */
-  | {
-      readonly type: 'approve';
-      readonly requestId: RequestId;
-      readonly expectedVersion: Version;
-      readonly line: Line;
-    }
+  | LineApproveAction
+  | ItemApproveAction
+  | TopicApproveAction
   | { readonly type: 'decline'; readonly requestId: RequestId; readonly expectedVersion: Version }
   | {
       readonly type: 'closeReview';
@@ -229,6 +420,8 @@ export const REQUEST_REFUSALS = [
   'requestOpen',
   'basketClosed',
   'lineNotActive',
+  'itemOnBill',
+  'unknownItem',
   'quantityOutOfRange',
   'noChange',
   'draftNotFound',
@@ -253,15 +446,33 @@ export type ReduceRequests = (
   ctx: DomainContext,
 ) => Step<RequestBook, RequestRefusal>;
 
-/** The card for a request as it stands; the same card ID for its whole life. */
-export type CardFor = (entry: RequestEntry) => RequestCard;
+/**
+ * The card for a request as it stands; the same card ID for its whole life. Each member of the
+ * entry union has its own member of the card union.
+ */
+export interface CardFor {
+  (entry: LineRequestEntry): LineRequestCard;
+  (entry: AddItemEntry): AddItemCard;
+  (entry: LineTopicEntry): LineTopicCard;
+  (entry: PlainTopicEntry): PlainTopicCard;
+  (entry: RequestEntry): RequestCard;
+}
 
 /**
  * True when the observed bound line satisfies what the request asks: the requested absolute
  * quantity; quantity zero for a removal; for a discount review, a positive quantity carrying
- * exactly the offer's discount. Never true for a price review.
+ * exactly the offer's discount. Never true for a price review, nor for a topic, which asks
+ * nothing of the bill, nor for an addition, which no single observed line settles
+ * (`MeetsAddition`).
  */
 export type MeetsRequest = (entry: RequestEntry, observed: RequestObservedLine) => boolean;
+
+/**
+ * True when what a snapshot shows of an addition's item satisfies the request: an active line of
+ * the item with exactly the quantity asked for, in a snapshot later than the revision the request
+ * was sent at.
+ */
+export type MeetsAddition = (entry: AddItemEntry, observed: RequestObservedItem) => boolean;
 
 /** The open request, or the latest closed one with this ID, or null. */
 export type FindRequest = (book: RequestBook, requestId: RequestId) => RequestEntry | null;

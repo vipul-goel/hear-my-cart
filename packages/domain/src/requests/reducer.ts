@@ -17,35 +17,67 @@
  *   (`notAllowed` otherwise). `submit` and `approve` compare every field of the line they are
  *   handed with the line the draft or request is bound to: any difference is `targetChanged` or
  *   `lineChanged`.
+ * - Which member of `draft`, `submit` or `approve` an action is, is read from the action itself:
+ *   one with a `line` is about a line, one with an `item` about an addition, one with neither
+ *   about a topic alone. A `submit` or `approve` of another member than the draft or request is
+ *   bound to is `targetChanged` or `lineChanged`, as a changed target is.
+ * - A draft of an addition is checked in this order: the catalog lists the item (`unknownItem`:
+ *   no facts, or an item a record could not name), the item has no active line (`itemOnBill`),
+ *   the facts are what a card can show (`notAllowed`), the quantity is 1 to 99
+ *   (`quantityOutOfRange`). Anything but null as the item's active line counts as a line.
  * - A verdict is read field by field: an observed line or reason the contracts schemas refuse
- *   makes it `unproven`.
+ *   makes it `unproven`. A verdict for an addition must carry what was observed of its item; one
+ *   that carries an observed line is `unproven`, and the other way round.
+ * - A topic is built only with the statuses and decisions a topic can have. The guards of
+ *   `approve` and `settle` keep every other away; if one were ever asked for, the reducer would
+ *   throw rather than record a topic as approved or settled.
  * - Every record the reducer creates is frozen, so a closed request cannot be edited in place.
  */
 import {
+  AddItemCardSchema,
+  AddQuantitySchema,
+  CardItemNameSchema,
   FailedReasonSchema,
   LineSchema,
+  LineTopicSchema,
   QuantitySchema,
-  RequestCardSchema,
+  RequestObservedItemSchema,
   RequestObservedLineSchema,
+  RequestTopicSchema,
+  RevisionSchema,
+  SkuSchema,
+  VariantSchema,
   VerifiedOriginSchema,
   isTerminalRequestStatus,
+  isTopicRequestStatus,
+  type AddItemDraft,
+  type AddItemRequest,
   type BasketState,
   type CashierDecision,
   type CommandId,
-  type Draft,
+  type DraftId,
   type EpochMs,
   type ExpiredReason,
   type FailedReason,
   type Line,
+  type LineDraft,
+  type LineRequest,
+  type LineRequestKind,
+  type LineTopicDraft,
+  type LineTopicRequest,
+  type PlainTopicDraft,
+  type PlainTopicRequest,
   type Quantity,
   type Request,
   type RequestId,
   type RequestKind,
+  type RequestObservedItem,
   type RequestObservedLine,
   type RequestStatus,
+  type RequestTimestamps,
   type VerifiedOrigin,
 } from '@hear-my-cart/contracts';
-import type { RegisterCommand } from '../commands/api.js';
+import type { CommandScope, RegisterCommand } from '../commands/api.js';
 import type {
   AnnounceEffect,
   Announcement,
@@ -63,17 +95,30 @@ import type { Settlement } from '../reconcile/api.js';
 import {
   DRAFT_EXPIRY_MS,
   FIRST_REQUEST_VERSION,
+  type AddItemDraftEntry,
+  type AddItemEntry,
   type CardFacts,
   type CodeIssueCheck,
   type DraftEntry,
+  type ItemDraftAction,
+  type ItemFacts,
+  type ItemNow,
+  type LineDraftAction,
+  type LineDraftEntry,
+  type LineRequestEntry,
+  type LineTopicDraftEntry,
+  type LineTopicEntry,
+  type PlainTopicDraftEntry,
+  type PlainTopicEntry,
   type Proposal,
   type RequestAction,
   type RequestBook,
   type RequestEntry,
   type RequestRefusal,
   type TerminateReason,
+  type TopicDraftAction,
 } from './api.js';
-import { availableOffer, cardOf, meetsTarget } from './cards.js';
+import { availableOffer, cardOf, meetsAddedItem, meetsTarget } from './cards.js';
 import {
   NOTICE_STATUS,
   cancelDraftTimer,
@@ -82,6 +127,15 @@ import {
   startDraftTimer,
   timerChanges,
 } from './deadlines.js';
+import {
+  isAddItemDraftEntry,
+  isAddItemEntry,
+  isLineBoundEntry,
+  isLineDraftEntry,
+  isLineRequestEntry,
+  isLineTopicDraftEntry,
+  isLineTopicEntry,
+} from './entries.js';
 import { nextStatus, type LifecycleEvent } from './transitions.js';
 
 type RequestStep = Step<RequestBook, RequestRefusal>;
@@ -293,8 +347,22 @@ export function reduce(book: RequestBook, action: RequestAction, ctx: DomainCont
  */
 
 interface DraftTarget {
-  readonly kind: RequestKind;
+  readonly kind: LineRequestKind;
   readonly proposedQuantity: Quantity | null;
+}
+
+/** What every new draft gets once it is accepted: its ID, its expiry and the readback state. */
+interface DraftStamp {
+  readonly draftId: DraftId;
+  readonly expiresAt: EpochMs;
+  readonly readback: 'reading';
+}
+
+/** An accepted draft, still without its stamp. Nothing is minted for a draft that is refused. */
+type DraftMaker = (stamp: DraftStamp) => DraftEntry;
+
+function isRecord(value: unknown): value is object {
+  return typeof value === 'object' && value !== null;
 }
 
 function draftTarget(proposal: Proposal, line: Line): DraftTarget | RequestRefusal {
@@ -316,6 +384,126 @@ function draftTarget(proposal: Proposal, line: Line): DraftTarget | RequestRefus
   }
 }
 
+/** A draft bound to a line: one of the four line kinds, or a topic about the line. */
+function lineDraft(action: LineDraftAction): DraftMaker | RequestRefusal {
+  const { line, facts, proposal } = action;
+  if (!LineSchema.safeParse(line).success || line.quantity === 0) return 'lineNotActive';
+  if (!isRecord(facts) || !CardItemNameSchema.safeParse(facts.itemName).success) {
+    return 'notAllowed';
+  }
+  const bound = copyLine(line);
+  const cardFacts = frozen<CardFacts>({
+    itemName: facts.itemName,
+    offerDiscountPaise: facts.offerDiscountPaise,
+  });
+
+  if (isRecord(proposal) && proposal.kind === 'topic') {
+    const topic = LineTopicSchema.safeParse(proposal.topic);
+    if (!topic.success) return 'notAllowed';
+    return (stamp) =>
+      frozen<LineTopicDraftEntry>({
+        draft: frozen<LineTopicDraft>({
+          draftId: stamp.draftId,
+          lineId: line.lineId,
+          lineVersion: line.version,
+          kind: 'topic',
+          topic: topic.data,
+          expiresAt: stamp.expiresAt,
+          readback: stamp.readback,
+        }),
+        line: bound,
+        facts: cardFacts,
+      });
+  }
+
+  const target = draftTarget(proposal, line);
+  if (typeof target === 'string') return target;
+  return (stamp) =>
+    frozen<LineDraftEntry>({
+      draft: frozen<LineDraft>({
+        draftId: stamp.draftId,
+        lineId: line.lineId,
+        lineVersion: line.version,
+        kind: target.kind,
+        proposedQuantity: target.proposedQuantity,
+        expiresAt: stamp.expiresAt,
+        readback: stamp.readback,
+      }),
+      line: bound,
+      facts: cardFacts,
+    });
+}
+
+/** What a card can show of an item, copied and checked, or null. */
+function readItemFacts(facts: ItemFacts): ItemFacts | null {
+  const { shape } = AddItemCardSchema;
+  const itemName = shape.itemName.safeParse(facts.itemName);
+  const size = shape.size.safeParse(facts.size);
+  const unitPricePaise = shape.unitPricePaise.safeParse(facts.unitPricePaise);
+  if (!itemName.success || !size.success || !unitPricePaise.success) return null;
+  return frozen<ItemFacts>({
+    itemName: itemName.data,
+    size: size.data,
+    unitPricePaise: unitPricePaise.data,
+  });
+}
+
+/** True when the register shows no active line of the item. Anything but null counts as a line. */
+function hasNoActiveLine(item: ItemNow): boolean {
+  return isRecord(item) && item.activeLine === null;
+}
+
+/** A draft of an addition: an item of the store that has no active line on the bill. */
+function itemDraft(action: ItemDraftAction): DraftMaker | RequestRefusal {
+  const { item, facts, proposal } = action;
+  if (!isRecord(proposal) || proposal.kind !== 'addItem') return 'notAllowed';
+  const sku = SkuSchema.safeParse(proposal.sku);
+  const variant = VariantSchema.safeParse(proposal.variant);
+  if (facts === null || !sku.success || !variant.success) return 'unknownItem';
+  if (!hasNoActiveLine(item)) return 'itemOnBill';
+  const itemFacts = isRecord(facts) ? readItemFacts(facts) : null;
+  if (itemFacts === null || !RevisionSchema.safeParse(item.revision).success) return 'notAllowed';
+  const quantity = AddQuantitySchema.safeParse(proposal.quantity);
+  if (!quantity.success) return 'quantityOutOfRange';
+  return (stamp) =>
+    frozen<AddItemDraftEntry>({
+      draft: frozen<AddItemDraft>({
+        draftId: stamp.draftId,
+        kind: 'addItem',
+        sku: sku.data,
+        variant: variant.data,
+        quantity: quantity.data,
+        expiresAt: stamp.expiresAt,
+        readback: stamp.readback,
+      }),
+      facts: itemFacts,
+    });
+}
+
+/** A draft of a topic alone: it names nothing on the bill. */
+function topicDraft(action: TopicDraftAction): DraftMaker | RequestRefusal {
+  const { proposal } = action;
+  if (!isRecord(proposal) || proposal.kind !== 'topic') return 'notAllowed';
+  const topic = RequestTopicSchema.safeParse(proposal.topic);
+  if (!topic.success) return 'notAllowed';
+  return (stamp) =>
+    frozen<PlainTopicDraftEntry>({
+      draft: frozen<PlainTopicDraft>({
+        draftId: stamp.draftId,
+        kind: 'topic',
+        topic: topic.data,
+        expiresAt: stamp.expiresAt,
+        readback: stamp.readback,
+      }),
+    });
+}
+
+function draftMaker(action: ActionOf<'draft'>): DraftMaker | RequestRefusal {
+  if ('line' in action) return lineDraft(action);
+  if ('item' in action) return itemDraft(action);
+  return topicDraft(action);
+}
+
 function prepareDraft(
   book: RequestBook,
   action: ActionOf<'draft'>,
@@ -323,31 +511,13 @@ function prepareDraft(
 ): RequestStep {
   if (book.open !== null) return rejected(book, 'requestOpen');
   if (!isEditable(action.basketState)) return rejected(book, 'basketClosed');
-  const { line, facts } = action;
-  if (!LineSchema.safeParse(line).success || line.quantity === 0) {
-    return rejected(book, 'lineNotActive');
-  }
-  if (!RequestCardSchema.shape.itemName.safeParse(facts.itemName).success) {
-    return rejected(book, 'notAllowed');
-  }
-  const target = draftTarget(action.proposal, line);
-  if (typeof target === 'string') return rejected(book, target);
+  const make = draftMaker(action);
+  if (typeof make === 'string') return rejected(book, make);
 
-  const entry = frozen<DraftEntry>({
-    draft: frozen<Draft>({
-      draftId: ctx.ids.draftId(),
-      lineId: line.lineId,
-      lineVersion: line.version,
-      kind: target.kind,
-      proposedQuantity: target.proposedQuantity,
-      expiresAt: ctx.now + DRAFT_EXPIRY_MS,
-      readback: 'reading',
-    }),
-    line: copyLine(line),
-    facts: frozen<CardFacts>({
-      itemName: facts.itemName,
-      offerDiscountPaise: facts.offerDiscountPaise,
-    }),
+  const entry = make({
+    draftId: ctx.ids.draftId(),
+    expiresAt: ctx.now + DRAFT_EXPIRY_MS,
+    readback: 'reading',
   });
   const effects: Effect[] = [];
   if (book.draft !== null) effects.push(cancelDraftTimer(book, book.draft.draft.draftId));
@@ -362,6 +532,139 @@ function discardDraft(book: RequestBook, action: ActionOf<'discardDraft'>): Requ
   return applied(withBook(book, { draft: null }), [cancelDraftTimer(book, action.draftId)]);
 }
 
+/** What every new request gets once its draft is accepted for sending. */
+interface RequestStamp extends BasketScope {
+  readonly requestId: RequestId;
+  readonly timestamps: RequestTimestamps;
+}
+
+/** An accepted submit, still without its stamp. Nothing is minted for a submit that is refused. */
+type RequestMaker = (stamp: RequestStamp) => RequestEntry;
+
+/** The state of the bound line that a request records as expected. */
+function expectedOf(line: Line): LineRequest['expected'] {
+  return frozen({
+    lineVersion: line.version,
+    quantity: line.quantity,
+    unitPricePaise: line.unitPricePaise,
+    discountPaise: line.discountPaise,
+  });
+}
+
+/**
+ * The request a draft becomes, when what the register shows of its target now is what the draft
+ * was read back from; null when the target changed, or when the action is about another target
+ * than the draft is bound to.
+ */
+function requestMaker(current: DraftEntry, action: ActionOf<'submit'>): RequestMaker | null {
+  if (isLineDraftEntry(current)) {
+    if (!('line' in action) || !sameLine(action.line, current.line)) return null;
+    const { draft, line, facts } = current;
+    return (stamp) =>
+      frozen<LineRequestEntry>({
+        request: frozen<LineRequest>({
+          requestId: stamp.requestId,
+          version: FIRST_REQUEST_VERSION,
+          basketId: stamp.basketId,
+          generation: stamp.generation,
+          lineId: draft.lineId,
+          kind: draft.kind,
+          expected: expectedOf(line),
+          proposedQuantity: draft.proposedQuantity,
+          status: 'QUEUED',
+          decision: null,
+          commandId: null,
+          origin: null,
+          expiredReason: null,
+          failedReason: null,
+          observed: null,
+          timestamps: stamp.timestamps,
+        }),
+        line,
+        facts,
+      });
+  }
+  if (isLineTopicDraftEntry(current)) {
+    if (!('line' in action) || !sameLine(action.line, current.line)) return null;
+    const { draft, line, facts } = current;
+    return (stamp) =>
+      frozen<LineTopicEntry>({
+        request: frozen<LineTopicRequest>({
+          requestId: stamp.requestId,
+          version: FIRST_REQUEST_VERSION,
+          basketId: stamp.basketId,
+          generation: stamp.generation,
+          kind: 'topic',
+          topic: draft.topic,
+          lineId: draft.lineId,
+          expected: expectedOf(line),
+          status: 'QUEUED',
+          decision: null,
+          commandId: null,
+          origin: null,
+          expiredReason: null,
+          failedReason: null,
+          observed: null,
+          timestamps: stamp.timestamps,
+        }),
+        line,
+        facts,
+      });
+  }
+  if (isAddItemDraftEntry(current)) {
+    // The item came on the bill since the readback, or the register could not be read: nothing
+    // is sent.
+    if (!('item' in action) || !hasNoActiveLine(action.item)) return null;
+    const sentAt = RevisionSchema.safeParse(action.item.revision);
+    if (!sentAt.success) return null;
+    const { draft, facts } = current;
+    return (stamp) =>
+      frozen<AddItemEntry>({
+        request: frozen<AddItemRequest>({
+          requestId: stamp.requestId,
+          version: FIRST_REQUEST_VERSION,
+          basketId: stamp.basketId,
+          generation: stamp.generation,
+          kind: 'addItem',
+          sku: draft.sku,
+          variant: draft.variant,
+          quantity: draft.quantity,
+          sentAtRevision: sentAt.data,
+          status: 'QUEUED',
+          decision: null,
+          commandId: null,
+          origin: null,
+          expiredReason: null,
+          failedReason: null,
+          observed: null,
+          timestamps: stamp.timestamps,
+        }),
+        facts,
+      });
+  }
+  if ('line' in action || 'item' in action) return null;
+  const { draft } = current;
+  return (stamp) =>
+    frozen<PlainTopicEntry>({
+      request: frozen<PlainTopicRequest>({
+        requestId: stamp.requestId,
+        version: FIRST_REQUEST_VERSION,
+        basketId: stamp.basketId,
+        generation: stamp.generation,
+        kind: 'topic',
+        topic: draft.topic,
+        status: 'QUEUED',
+        decision: null,
+        commandId: null,
+        origin: null,
+        expiredReason: null,
+        failedReason: null,
+        observed: null,
+        timestamps: stamp.timestamps,
+      }),
+    });
+}
+
 function submit(book: RequestBook, action: ActionOf<'submit'>, ctx: DomainContext): RequestStep {
   const current = book.draft;
   if (current === null || current.draft.draftId !== action.draftId) {
@@ -370,30 +673,14 @@ function submit(book: RequestBook, action: ActionOf<'submit'>, ctx: DomainContex
   if (ctx.now >= current.draft.expiresAt) return rejected(book, 'draftExpired');
   if (book.open !== null) return rejected(book, 'requestOpen');
   if (!isEditable(action.basketState)) return rejected(book, 'basketClosed');
-  if (!sameLine(action.line, current.line)) return rejected(book, 'targetChanged');
+  const make = requestMaker(current, action);
+  if (make === null) return rejected(book, 'targetChanged');
 
-  const { draft, line, facts } = current;
-  const request = frozen<Request>({
+  const { draft } = current;
+  const entry = make({
     requestId: ctx.ids.requestId(),
-    version: FIRST_REQUEST_VERSION,
     basketId: book.basketId,
     generation: book.generation,
-    lineId: draft.lineId,
-    kind: draft.kind,
-    expected: frozen({
-      lineVersion: line.version,
-      quantity: line.quantity,
-      unitPricePaise: line.unitPricePaise,
-      discountPaise: line.discountPaise,
-    }),
-    proposedQuantity: draft.proposedQuantity,
-    status: 'QUEUED',
-    decision: null,
-    commandId: null,
-    origin: null,
-    expiredReason: null,
-    failedReason: null,
-    observed: null,
     timestamps: frozen({
       queuedAt: ctx.now,
       approvedAt: null,
@@ -401,7 +688,7 @@ function submit(book: RequestBook, action: ActionOf<'submit'>, ctx: DomainContex
       updatedAt: ctx.now,
     }),
   });
-  const entry = frozen<RequestEntry>({ request, line, facts });
+  const { request } = entry;
   const timers = timerChanges(book, request.requestId, null, request.status, null);
   return applied(withBook(book, { draft: null, open: entry }), [
     cancelDraftTimer(book, draft.draftId),
@@ -424,7 +711,10 @@ interface StatusPatch {
   readonly origin?: VerifiedOrigin;
   readonly expiredReason?: ExpiredReason;
   readonly failedReason?: FailedReason;
-  readonly observed?: RequestObservedLine;
+  /** The bound line in the snapshot that settled a line request. */
+  readonly observedLine?: RequestObservedLine;
+  /** The item in the snapshot that settled an addition. */
+  readonly observedItem?: RequestObservedItem;
 }
 
 interface ChangeOptions {
@@ -434,6 +724,97 @@ interface ChangeOptions {
   readonly command?: RegisterCommand;
   /** Effects that go first, such as discarding the draft on termination. */
   readonly first?: readonly Effect[];
+}
+
+/** True when the patch asks for something only an approval or a settlement records. */
+function recordsAWrite(patch: StatusPatch): boolean {
+  return (
+    patch.commandId !== undefined ||
+    patch.approvedAt !== undefined ||
+    patch.origin !== undefined ||
+    patch.failedReason !== undefined ||
+    patch.observedLine !== undefined ||
+    patch.observedItem !== undefined
+  );
+}
+
+/**
+ * The entry with its request in status `to`: one version up, the patch applied, the times set.
+ * What the request is bound to, and its card facts, stay as they are.
+ */
+function advanced(
+  entry: RequestEntry,
+  to: RequestStatus,
+  now: EpochMs,
+  patch: StatusPatch,
+): RequestEntry {
+  const previous = entry.request;
+  const version = previous.version + 1;
+  const decision = patch.decision ?? previous.decision;
+  const expiredReason = patch.expiredReason ?? null;
+  const timestamps = frozen<RequestTimestamps>({
+    queuedAt: previous.timestamps.queuedAt,
+    approvedAt: patch.approvedAt ?? previous.timestamps.approvedAt,
+    closedAt: isTerminalRequestStatus(to) ? now : null,
+    updatedAt: now,
+  });
+
+  if (isLineRequestEntry(entry)) {
+    const request = frozen<LineRequest>({
+      ...entry.request,
+      version,
+      status: to,
+      decision,
+      commandId: patch.commandId ?? entry.request.commandId,
+      origin: patch.origin ?? null,
+      expiredReason,
+      failedReason: patch.failedReason ?? null,
+      observed: patch.observedLine ?? entry.request.observed,
+      timestamps,
+    });
+    return frozen<LineRequestEntry>({ request, line: entry.line, facts: entry.facts });
+  }
+  if (isAddItemEntry(entry)) {
+    const request = frozen<AddItemRequest>({
+      ...entry.request,
+      version,
+      status: to,
+      decision,
+      commandId: patch.commandId ?? entry.request.commandId,
+      origin: patch.origin ?? null,
+      expiredReason,
+      failedReason: patch.failedReason ?? null,
+      observed: patch.observedItem ?? entry.request.observed,
+      timestamps,
+    });
+    return frozen<AddItemEntry>({ request, facts: entry.facts });
+  }
+
+  // A topic changes nothing on the bill: it has no command, no origin, no failure and no
+  // observed line to record, and only the statuses and decisions of a topic.
+  if (recordsAWrite(patch) || decision === 'approved' || !isTopicRequestStatus(to)) {
+    throw new Error('A topic for the cashier is never approved or settled.');
+  }
+  if (isLineTopicEntry(entry)) {
+    const request = frozen<LineTopicRequest>({
+      ...entry.request,
+      version,
+      status: to,
+      decision,
+      expiredReason,
+      timestamps,
+    });
+    return frozen<LineTopicEntry>({ request, line: entry.line, facts: entry.facts });
+  }
+  const request = frozen<PlainTopicRequest>({
+    ...entry.request,
+    version,
+    status: to,
+    decision,
+    expiredReason,
+    timestamps,
+  });
+  return frozen<PlainTopicEntry>({ request });
 }
 
 /**
@@ -452,24 +833,8 @@ function changeStatus(
 ): RequestStep {
   const previous = entry.request;
   const closing = isTerminalRequestStatus(to);
-  const request = frozen<Request>({
-    ...previous,
-    version: previous.version + 1,
-    status: to,
-    decision: patch.decision ?? previous.decision,
-    commandId: patch.commandId ?? previous.commandId,
-    origin: patch.origin ?? null,
-    expiredReason: patch.expiredReason ?? null,
-    failedReason: patch.failedReason ?? null,
-    observed: patch.observed ?? previous.observed,
-    timestamps: frozen({
-      queuedAt: previous.timestamps.queuedAt,
-      approvedAt: patch.approvedAt ?? previous.timestamps.approvedAt,
-      closedAt: closing ? ctx.now : null,
-      updatedAt: ctx.now,
-    }),
-  });
-  const changed = frozen<RequestEntry>({ request, line: entry.line, facts: entry.facts });
+  const changed = advanced(entry, to, ctx.now, patch);
+  const { request } = changed;
   const state = closing
     ? withBook(book, { open: null, closed: frozen([...book.closed, changed]) })
     : withBook(book, { open: changed });
@@ -499,8 +864,12 @@ function receipt(book: RequestBook, action: ActionOf<'receipt'>, ctx: DomainCont
   return changeStatus(book, entry, next, ctx, {});
 }
 
-function isReview(kind: RequestKind): boolean {
-  return kind === 'priceReview' || kind === 'discountReview';
+/**
+ * True for the kinds a cashier can close with no change on the bill: the two reviews, and a topic,
+ * for which it is the cashier's "done". A quantity, a removal and an addition are never closed so.
+ */
+function closesWithNoChange(kind: RequestKind): boolean {
+  return kind === 'priceReview' || kind === 'discountReview' || kind === 'topic';
 }
 
 function decide(book: RequestBook, action: DecisionAction, ctx: DomainContext): RequestStep {
@@ -521,32 +890,47 @@ function decide(book: RequestBook, action: DecisionAction, ctx: DomainContext): 
     case 'withdraw':
       return changeStatus(book, entry, next, ctx, {});
     case 'closeReview':
-      return isReview(request.kind)
+      return closesWithNoChange(request.kind)
         ? changeStatus(book, entry, next, ctx, { decision: 'reviewedNoChange' })
         : rejected(book, 'notAllowed');
     case 'approve':
-      return approve(book, entry, next, action.line, ctx);
+      return approve(book, entry, next, action, ctx);
     default:
       return rejected(book, 'notAllowed');
   }
 }
 
-/** The write an approval of this request sends, before it is bound; null when none may be sent. */
-type ApprovedWrite =
-  | { readonly type: 'SetQuantity'; readonly absoluteQuantity: Quantity }
-  | { readonly type: 'ApplyRiceOffer' };
+/** What binds an approved write to its request: the fields every bound command carries. */
+type WriteScope = CommandScope & { readonly requestId: RequestId };
 
+/** The write an approval of a request sends, once it is given its scope. */
+type ApprovedWrite = (scope: WriteScope) => RegisterCommand;
+
+/**
+ * The one write an approval of this request sends; null when the request has nothing to approve:
+ * a price review, a discount review without an offer, and every topic.
+ */
 function approvedWrite(entry: RequestEntry): ApprovedWrite | null {
+  if (isAddItemEntry(entry)) {
+    const { sku, variant, quantity } = entry.request;
+    return (scope) => ({ type: 'AddItem', ...scope, sku, variant, absoluteQuantity: quantity });
+  }
+  if (!isLineRequestEntry(entry)) return null;
+
   const { request } = entry;
+  const line = { lineId: request.lineId, expectedLineVersion: request.expected.lineVersion };
+  const setQuantity = (absoluteQuantity: Quantity): ApprovedWrite => {
+    return (scope) => ({ type: 'SetQuantity', ...scope, ...line, absoluteQuantity });
+  };
   switch (request.kind) {
     case 'setQuantity':
-      return request.proposedQuantity === null
-        ? null
-        : { type: 'SetQuantity', absoluteQuantity: request.proposedQuantity };
+      return request.proposedQuantity === null ? null : setQuantity(request.proposedQuantity);
     case 'remove':
-      return { type: 'SetQuantity', absoluteQuantity: 0 };
+      return setQuantity(0);
     case 'discountReview':
-      return availableOffer(entry) === null ? null : { type: 'ApplyRiceOffer' };
+      return availableOffer(entry) === null
+        ? null
+        : (scope) => ({ type: 'ApplyRiceOffer', ...scope, ...line });
     case 'priceReview':
       return null;
     default:
@@ -554,36 +938,41 @@ function approvedWrite(entry: RequestEntry): ApprovedWrite | null {
   }
 }
 
+/**
+ * True when what the register shows of the request's target now is what the request is bound to:
+ * the bound line unchanged in every field, or, for an addition, still no active line of the item.
+ * An approval that is about another target than the request is bound to never stands.
+ */
+function targetStands(entry: RequestEntry, action: ActionOf<'approve'>): boolean {
+  if (isLineBoundEntry(entry)) return 'line' in action && sameLine(action.line, entry.line);
+  if (isAddItemEntry(entry)) return 'item' in action && hasNoActiveLine(action.item);
+  return !('line' in action) && !('item' in action);
+}
+
 function approve(
   book: RequestBook,
   entry: RequestEntry,
   next: RequestStatus,
-  line: Line,
+  action: ActionOf<'approve'>,
   ctx: DomainContext,
 ): RequestStep {
   const write = approvedWrite(entry);
   if (write === null) return rejected(book, 'notAllowed');
-  if (!sameLine(line, entry.line)) return rejected(book, 'lineChanged');
+  if (!targetStands(entry, action)) return rejected(book, 'lineChanged');
 
-  const { request } = entry;
-  const binding = {
-    commandId: ctx.ids.commandId(),
+  const commandId = ctx.ids.commandId();
+  const command = write({
+    commandId,
     basketId: book.basketId,
     generation: book.generation,
-    requestId: request.requestId,
-    lineId: request.lineId,
-    expectedLineVersion: request.expected.lineVersion,
-  };
-  const command: RegisterCommand =
-    write.type === 'SetQuantity'
-      ? { type: 'SetQuantity', ...binding, absoluteQuantity: write.absoluteQuantity }
-      : { type: 'ApplyRiceOffer', ...binding };
+    requestId: entry.request.requestId,
+  });
   return changeStatus(
     book,
     entry,
     next,
     ctx,
-    { decision: 'approved', commandId: binding.commandId, approvedAt: ctx.now },
+    { decision: 'approved', commandId, approvedAt: ctx.now },
     { command },
   );
 }
@@ -592,28 +981,46 @@ function approve(
  * Settlement
  */
 
-type ReadVerdict =
+/** A verdict whose evidence was read as `Observed`: a bound line, or the item of an addition. */
+type ReadVerdict<Observed> =
   | {
       readonly verdict: 'verified';
       readonly origin: VerifiedOrigin;
-      readonly observed: RequestObservedLine;
+      readonly observed: Observed;
     }
-  | { readonly verdict: 'stale'; readonly observed: RequestObservedLine }
+  | { readonly verdict: 'stale'; readonly observed: Observed }
   | { readonly verdict: 'failed'; readonly reason: FailedReason };
 
-function readObserved(observed: RequestObservedLine): RequestObservedLine | null {
-  if (typeof observed !== 'object' || observed === null) return null;
+function readObservedLine(observed: unknown): RequestObservedLine | null {
+  if (!isRecord(observed)) return null;
+  const fields: Partial<RequestObservedLine> = observed;
   const copy = {
-    revision: observed.revision,
-    lineVersion: observed.lineVersion,
-    quantity: observed.quantity,
-    discountPaise: observed.discountPaise,
+    revision: fields.revision,
+    lineVersion: fields.lineVersion,
+    quantity: fields.quantity,
+    discountPaise: fields.discountPaise,
   };
-  return RequestObservedLineSchema.safeParse(copy).success ? frozen(copy) : null;
+  const read = RequestObservedLineSchema.safeParse(copy);
+  return read.success ? frozen(read.data) : null;
+}
+
+/** What was observed of an addition's item; null for anything else, an observed line included. */
+function readObservedItem(observed: unknown): RequestObservedItem | null {
+  const read = RequestObservedItemSchema.safeParse(observed);
+  if (!read.success) return null;
+  const { revision, activeLine } = read.data;
+  return frozen<RequestObservedItem>({
+    revision,
+    activeLine: activeLine === null ? null : frozen(activeLine),
+  });
 }
 
 /** The verdict with its evidence copied and checked against the contracts schemas, or null. */
-function readVerdict(settlement: Settlement): ReadVerdict | null {
+function readVerdict<Observed>(
+  settlement: Settlement,
+  readObserved: (observed: unknown) => Observed | null,
+): ReadVerdict<Observed> | null {
+  if (!isRecord(settlement)) return null;
   switch (settlement.verdict) {
     case 'verified': {
       const origin = VerifiedOriginSchema.safeParse(settlement.origin);
@@ -635,7 +1042,7 @@ function readVerdict(settlement: Settlement): ReadVerdict | null {
   }
 }
 
-function verdictEvent(verdict: ReadVerdict): LifecycleEvent {
+function verdictEvent(verdict: ReadVerdict<unknown>): LifecycleEvent {
   switch (verdict.verdict) {
     case 'verified':
       return verdict.origin === 'MANUAL' ? 'verifiedManual' : 'verifiedCommand';
@@ -650,7 +1057,20 @@ function settle(book: RequestBook, action: ActionOf<'settle'>, ctx: DomainContex
   const entry = findEntry(book, action.requestId);
   if (entry === null) return rejected(book, 'notFound');
   if (entry !== book.open) return ignored(book);
-  const verdict = readVerdict(action.settlement);
+  if (isLineRequestEntry(entry)) return settleLine(book, entry, action.settlement, ctx);
+  if (isAddItemEntry(entry)) return settleAddition(book, entry, action.settlement, ctx);
+  // A topic asks nothing of the bill, so no verdict proves anything about it, whatever it says.
+  return rejected(book, 'unproven');
+}
+
+/** Settles a request of one of the four line kinds by what was observed of its bound line. */
+function settleLine(
+  book: RequestBook,
+  entry: LineRequestEntry,
+  settlement: Settlement,
+  ctx: DomainContext,
+): RequestStep {
+  const verdict = readVerdict(settlement, readObservedLine);
   if (verdict === null) return rejected(book, 'unproven');
   const { request } = entry;
   const next = nextStatus(request.status, verdictEvent(verdict));
@@ -666,7 +1086,7 @@ function settle(book: RequestBook, action: ActionOf<'settle'>, ctx: DomainContex
       }
       return changeStatus(book, entry, next, ctx, {
         origin: verdict.origin,
-        observed: verdict.observed,
+        observedLine: verdict.observed,
       });
     case 'stale':
       // A conflict needs a changed line that does not meet the request: a bill that already shows
@@ -677,7 +1097,47 @@ function settle(book: RequestBook, action: ActionOf<'settle'>, ctx: DomainContex
       ) {
         return rejected(book, 'unproven');
       }
-      return changeStatus(book, entry, next, ctx, { observed: verdict.observed });
+      return changeStatus(book, entry, next, ctx, { observedLine: verdict.observed });
+    case 'failed':
+      return changeStatus(book, entry, next, ctx, { failedReason: verdict.reason });
+  }
+}
+
+/**
+ * Settles an addition by what a snapshot later than the revision it was sent at shows of its item.
+ * Verified: an active line with exactly the quantity asked for. A conflict: an active line with
+ * another quantity, or, once approved, no active line (the line was removed again).
+ */
+function settleAddition(
+  book: RequestBook,
+  entry: AddItemEntry,
+  settlement: Settlement,
+  ctx: DomainContext,
+): RequestStep {
+  const verdict = readVerdict(settlement, readObservedItem);
+  if (verdict === null) return rejected(book, 'unproven');
+  const { request } = entry;
+  const next = nextStatus(request.status, verdictEvent(verdict));
+  if (next === null) return rejected(book, 'unproven');
+
+  switch (verdict.verdict) {
+    case 'verified':
+      if (!meetsAddedItem(entry, verdict.observed)) return rejected(book, 'unproven');
+      return changeStatus(book, entry, next, ctx, {
+        origin: verdict.origin,
+        observedItem: verdict.observed,
+      });
+    case 'stale':
+      // Before approval only the cashier's hand can have put the item on the bill: while it has
+      // no active line, nothing conflicts with the request.
+      if (
+        verdict.observed.revision <= request.sentAtRevision ||
+        meetsAddedItem(entry, verdict.observed) ||
+        (verdict.observed.activeLine === null && !isApproved(request.status))
+      ) {
+        return rejected(book, 'unproven');
+      }
+      return changeStatus(book, entry, next, ctx, { observedItem: verdict.observed });
     case 'failed':
       return changeStatus(book, entry, next, ctx, { failedReason: verdict.reason });
   }

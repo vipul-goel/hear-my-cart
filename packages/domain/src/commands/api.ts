@@ -2,20 +2,26 @@
  * Guarded register commands: every write to a basket, each with an immutable command ID.
  *
  * Rules the implementation keeps:
- * - Exactly four commands write to a basket: `LoadSample`, `Scan`, `SetQuantity` and
- *   `ApplyRiceOffer`. Approving a request card is the requests module's `approve`, which emits one
- *   of these bound to the request; there is no other write path.
+ * - Exactly five commands write to a basket: `LoadSample`, `Scan`, `SetQuantity`,
+ *   `ApplyRiceOffer` and `AddItem`. Approving a request card is the requests module's `approve`,
+ *   which emits `SetQuantity`, `ApplyRiceOffer` or `AddItem` bound to the request; there is no
+ *   other write path. `AddItem` is emitted only by an approval, so it always names its request. A
+ *   topic for the cashier has no command: nothing is written for it.
  * - `applyCommand` is pure and atomic: it checks every guard against the basket it is given and
  *   either returns the changed basket or refuses with a typed reason and changes nothing. The
  *   executor runs it inside the basket's serial queue, so guard and write see the same state.
  * - Guards: the command's basket ID and generation must be the basket's (`staleGeneration`); then
  *   the basket module's guards in its order. A quantity is always absolute; nothing subtracts a
  *   relative amount.
- * - A command bound to a request carries the request ID, the line ID, the line version it expects
+ * - A command bound to a line carries the request ID, the line ID, the line version it expects
  *   and its absolute target: the quantity for `SetQuantity` (zero for a removal); `ApplyRiceOffer`
- *   names no amount, because the offer comes from the catalog. It does not carry the request
- *   version. The approval step checks that version: the requests module refuses an approval at any
- *   other version with `staleVersion` before `approve` emits the command. Under the executor
+ *   names no amount, because the offer comes from the catalog. `AddItem` carries the request ID,
+ *   the item and the absolute quantity of the line it creates, 1 to 99, and no line: its guard,
+ *   checked with the write, is that the item has no active line (`itemOnBill` otherwise). It never
+ *   adds to a line that is there, so a repeat or a race with a scan cannot add the item twice.
+ * - No command carries the request version. The approval step checks that version: the requests
+ *   module refuses an approval at any other version with `staleVersion` before `approve` emits the
+ *   command. Under the executor
  *   contract, approval is a task of the basket generation's serial queue and the write it emits
  *   runs as a later task of the same queue, so the version is checked in that queue before the
  *   write. A register that rechecks the request inside the write, as the `ApplyRequest` guard of
@@ -27,9 +33,11 @@
  * - `classifyRejection` is the only mapping from a rejection to what it means for an approved
  *   request: `lineChanged` (the bound line changed: STALE, or VERIFIED with origin MANUAL when the
  *   line already meets the request) or the `FailedReason` to record. `lineChanged` and
- *   `lineRemoved` mean the line changed; `staleGeneration` and `basketClosed` give `basketClosed`;
- *   `quantityOutOfRange` and `offerNotApplicable` keep their names; anything else is
- *   `registerRejected`.
+ *   `lineRemoved` mean the line changed, and so does `itemOnBill`: the bill changed under an
+ *   addition, which is STALE, or VERIFIED with origin MANUAL when the item's active line already
+ *   shows the quantity asked for. `staleGeneration` and `basketClosed` give `basketClosed`;
+ *   `quantityOutOfRange` and `offerNotApplicable` keep their names; anything else, an unknown item
+ *   included, is `registerRejected`.
  */
 import type {
   Basket,
@@ -41,6 +49,7 @@ import type {
   Quantity,
   RequestId,
   Sku,
+  Variant,
   Version,
 } from '@hear-my-cart/contracts';
 import type { BasketRefusal } from '../basket/api.js';
@@ -81,8 +90,21 @@ export interface ApplyRiceOfferCommand extends CommandScope {
   readonly expectedLineVersion: Version;
 }
 
+/**
+ * Creates the line of an item that has no active line. Only the approval of a request to add the
+ * item emits it, so its request is never null.
+ */
+export interface AddItemCommand extends CommandScope {
+  readonly type: 'AddItem';
+  readonly requestId: RequestId;
+  readonly sku: Sku;
+  readonly variant: Variant;
+  /** Absolute, 1 to 99: the quantity of the new line. */
+  readonly absoluteQuantity: Quantity;
+}
+
 export type RegisterCommand =
-  LoadSampleCommand | ScanCommand | SetQuantityCommand | ApplyRiceOfferCommand;
+  LoadSampleCommand | ScanCommand | SetQuantityCommand | ApplyRiceOfferCommand | AddItemCommand;
 
 export type RegisterCommandType = RegisterCommand['type'];
 
@@ -100,6 +122,7 @@ export const COMMAND_REJECTIONS = [
   'notAtRevisionZero',
   'emptySample',
   'unknownItem',
+  'itemOnBill',
   'lineNotFound',
   'lineChanged',
   'lineRemoved',
@@ -115,12 +138,15 @@ export interface CommandApplied {
   readonly effects: readonly Effect[];
 }
 
-/** What a rejection means for an approved request: the line changed, or the write failed. */
+/**
+ * What a rejection means for an approved request: `lineChanged` when the bill changed under it
+ * (the bound line, or the item of an addition now on the bill), or why the write failed.
+ */
 export type RejectionClass = 'lineChanged' | FailedReason;
 
 /**
- * Checks the guards and applies one command, atomically. `ctx.ids` mints line IDs for scans and
- * for the sample lines.
+ * Checks the guards and applies one command, atomically. `ctx.ids` mints line IDs for scans, for
+ * additions and for the sample lines.
  */
 export type ApplyCommand = (
   basket: Basket,

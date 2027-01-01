@@ -12,23 +12,31 @@
  * - Aggregation: a scan adds one to the active line (quantity above zero) with the same SKU and
  *   `STANDARD_VARIANT`, or creates a line with a new ID from `ids.lineId()`, quantity 1, no
  *   discount. A result above 99 is refused with `quantityOutOfRange`.
+ * - Addition: `addItem` creates the line of an item that has no active line, with a new ID from
+ *   `ids.lineId()`, the quantity given (1 to 99), the catalog's price and no discount. It never
+ *   changes a line that is there: an item with an active line is refused with `itemOnBill`,
+ *   whatever that line's quantity. An item the catalog does not list is `unknownItem`; a quantity
+ *   that is not a whole number from 1 to 99 is `quantityOutOfRange`.
  * - Tombstones: quantity zero keeps the line in `lines` with its ID and drops its discount. A
- *   tombstone is never edited again; scanning the item again creates a new line with a new ID and
- *   no discount.
+ *   tombstone is never edited again; scanning or adding the item again creates a new line with a
+ *   new ID and no discount.
  * - Quantities are absolute, 0 to 99, never relative. Setting the quantity a line already has is
  *   refused with `noChange`. A quantity that is not a whole number from 0 to 99 (a fraction, NaN,
  *   a negative number, 100 or more) is refused with `quantityOutOfRange`.
  * - The offer: the catalog's fixed line discount applies at most once per line identity, only
  *   while the quantity is positive and the line has no discount, whatever the quantity. It stays
  *   with the line through later quantity changes and goes when the line is removed.
- * - Guards, in this order: basket not CLOSED (`basketClosed`); line exists (`lineNotFound`); line
- *   version equals the expected version (`lineChanged`); line not a tombstone (`lineRemoved`);
- *   then the rule of the operation.
+ * - Guards of a line edit, in this order: basket not CLOSED (`basketClosed`); line exists
+ *   (`lineNotFound`); line version equals the expected version (`lineChanged`); line not a
+ *   tombstone (`lineRemoved`); then the rule of the operation. Guards of an addition, in this
+ *   order: basket not CLOSED (`basketClosed`); item in the catalog (`unknownItem`); no active line
+ *   of the item (`itemOnBill`); then the quantity.
  * - Versions: a new line starts at version 1; every change to a line adds one to its version.
  * - Revisions: a new basket is revision 0. Every basket-change event takes the next revision, so
  *   revisions strictly increase within a generation and the basket's revision is the revision of
- *   its last event. `loadSample` is one `sampleLoaded` event; a scan, quantity change or offer is
- *   one `lineChanged` event.
+ *   its last event. `loadSample` is one `sampleLoaded` event; a scan, quantity change, offer or
+ *   addition is one `lineChanged` event. The event of an addition has the cause `addItem` and no
+ *   line before it.
  * - Editing a READY basket first returns it to SCANNING: a `basketStateChanged` event
  *   (READY to SCANNING, reason `edited`) at the next revision, then the `lineChanged` event at the
  *   one after. The review total is the total of a READY basket and is never stored.
@@ -88,6 +96,7 @@ export const BASKET_REFUSALS = [
   'notAtRevisionZero',
   'emptySample',
   'unknownItem',
+  'itemOnBill',
   'lineNotFound',
   'lineChanged',
   'lineRemoved',
@@ -100,6 +109,14 @@ export const BASKET_REFUSALS = [
 ] as const;
 /** Why a basket operation was refused. */
 export type BasketRefusal = (typeof BASKET_REFUSALS)[number];
+
+/** An addition: the item of the store and the quantity its new line is to show. */
+export interface AddItemInput {
+  readonly sku: Sku;
+  readonly variant: Variant;
+  /** The absolute quantity of the new line, 1 to 99. */
+  readonly quantity: Quantity;
+}
 
 /** A quantity change bound to the line version the caller saw. */
 export interface SetQuantityInput {
@@ -138,6 +155,18 @@ export type ScanItem = (
   basket: Basket,
   catalog: Catalog,
   sku: Sku,
+  commandId: CommandId,
+  ids: IdSource,
+) => Result<BasketChange, BasketRefusal>;
+
+/**
+ * Creates the line of an item that has no active line, with the quantity given and a new line ID
+ * from `ids`. Refused with `itemOnBill` when the item has an active line: it never adds to one.
+ */
+export type AddItem = (
+  basket: Basket,
+  catalog: Catalog,
+  input: AddItemInput,
   commandId: CommandId,
   ids: IdSource,
 ) => Result<BasketChange, BasketRefusal>;

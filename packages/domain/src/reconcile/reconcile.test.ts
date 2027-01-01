@@ -62,6 +62,7 @@ const MEANING: Readonly<Record<CommandRejection, 'lineChanged' | FailedReason>> 
   notAtRevisionZero: 'registerRejected',
   emptySample: 'registerRejected',
   unknownItem: 'registerRejected',
+  itemOnBill: 'lineChanged',
   lineNotFound: 'registerRejected',
   lineChanged: 'lineChanged',
   lineRemoved: 'lineChanged',
@@ -427,7 +428,7 @@ describe('after approval, by the ledger record of the approved command', () => {
   });
 
   it('[T09] a write rejected because the line changed is verified (MANUAL) when the bound line meets the request, and stale otherwise', () => {
-    expect(LINE_CHANGES).toEqual(['lineChanged', 'lineRemoved']);
+    expect(LINE_CHANGES).toEqual(['itemOnBill', 'lineChanged', 'lineRemoved']);
     for (const subject of APPROVABLE) {
       for (const status of AFTER_APPROVAL) {
         const at = requestAt(subject, status);
@@ -817,7 +818,10 @@ describe('what each kind of request asks of its bound line', () => {
 });
 
 describe('purity', () => {
-  /** Inputs that between them reach every verdict and every pending reason. */
+  /**
+   * Inputs that between them reach every verdict and every pending reason a request bound to a
+   * line can get. `nothingToSettle` is the reason of a topic alone.
+   */
   function sampleInputs(): ReconcileInput[] {
     const inputs: ReconcileInput[] = [];
     const add = (

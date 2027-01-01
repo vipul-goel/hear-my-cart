@@ -28,6 +28,7 @@ import {
   type LaneLabel,
   type Line,
   type LineId,
+  type LineRequest,
   type Request,
   type RequestId,
   type RequestObservedLine,
@@ -78,12 +79,14 @@ import type {
   CodeIssueCheck,
   RequestAction,
   RequestBook,
+  RequestEntry,
   RequestRefusal,
 } from '../../../src/requests/api.js';
 import {
   checkCodeIssue,
   createRequestBook,
   findRequest,
+  isLineRequestEntry,
   reduceRequests,
 } from '../../../src/requests/index.js';
 import { createFakeScheduler, type FakeScheduler } from '../../../src/testing/index.js';
@@ -95,6 +98,17 @@ export { COFFEE };
 export type LaneStep = Step<LaneState, LaneRefusal>;
 export type RequestStep = Step<RequestBook, RequestRefusal>;
 export type RoutedPairingStep = Step<PairingBook, PairingRefusal>;
+
+/**
+ * The shopper of these scenarios asks for a quantity of coffee, a request that is bound to a
+ * line: the request of an entry is read as one of that kind.
+ */
+function lineRequestOf(entry: RequestEntry): LineRequest {
+  if (!isLineRequestEntry(entry)) {
+    throw new Error(`the request ${entry.request.requestId} is not bound to a line`);
+  }
+  return entry.request;
+}
 
 /** The module whose step produced an effect. */
 export type Source = 'lane' | 'register' | 'requests' | 'pairing';
@@ -447,7 +461,7 @@ export class CheckoutRouter {
    * The shopper asks for coffee at an absolute quantity: a draft read back, then the consent
    * gate's submit after a fresh 1. Returns the request, QUEUED.
    */
-  requestCoffee(lane: LaneLabel, quantity: number): Request {
+  requestCoffee(lane: LaneLabel, quantity: number): LineRequest {
     const scope = this.scope(lane);
     const line = this.line(lane, COFFEE);
     expectStepApplied(
@@ -465,7 +479,7 @@ export class CheckoutRouter {
       this.request(scope, { type: 'submit', draftId, line, basketState: this.basket(lane).state }),
       'The submit',
     );
-    return must(this.bookOf(scope).open, 'the open request').request;
+    return lineRequestOf(must(this.bookOf(scope).open, 'the open request'));
   }
 
   /** The register rendered the card of the lane's open request. */
@@ -478,7 +492,7 @@ export class CheckoutRouter {
   /** The cashier approves the lane's open request. Returns the one register command it asks for. */
   approve(lane: LaneLabel): RegisterCommand {
     const scope = this.scope(lane);
-    const open = must(this.bookOf(scope).open, 'an open request').request;
+    const open = lineRequestOf(must(this.bookOf(scope).open, 'an open request'));
     const bound = must(
       this.basket(lane).lines.find((line) => line.lineId === open.lineId),
       'the bound line',

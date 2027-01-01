@@ -14,6 +14,7 @@ import {
   type Generation,
   type Line,
   type LineId,
+  type LineRequest,
   type Request,
   type RequestObservedLine,
   type RequestStatus,
@@ -50,6 +51,7 @@ import { createIdSource, createSeededRandom } from '../kernel/index.js';
 import {
   reduceRequests,
   type CardFacts,
+  type LineRequestEntry,
   type Proposal,
   type RequestBook,
   type RequestEntry,
@@ -120,10 +122,10 @@ export function subjectAt(subject: Subject, version: number): Subject {
  * Requests
  */
 
-/** A request and the book it is in. */
+/** A request of one of the four line kinds and the book it is in. */
 export interface AtStatus {
   readonly book: RequestBook;
-  readonly entry: RequestEntry;
+  readonly entry: LineRequestEntry;
 }
 
 /** A request for `subject` brought to `status` by the requests reducer's own actions. */
@@ -361,8 +363,8 @@ export class Checkout {
     return this.driver.now;
   }
 
-  /** The newest request, open or closed. */
-  get latest(): Request {
+  /** The newest request, open or closed; these checkouts ask for the four line kinds only. */
+  get latest(): LineRequest {
     return this.driver.request.request;
   }
 
@@ -377,7 +379,7 @@ export class Checkout {
   }
 
   /** Drafts and submits the shopper's request against the register as it is now: QUEUED. */
-  submit(ask: Ask): RequestEntry {
+  submit(ask: Ask): LineRequestEntry {
     const target = this.active(ask.sku);
     const basketState = this.register.basket.state;
     this.driver.apply({

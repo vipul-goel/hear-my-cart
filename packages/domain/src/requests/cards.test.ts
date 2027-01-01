@@ -1,7 +1,7 @@
 import {
   RequestCardSchema,
   isTerminalRequestStatus,
-  type RequestCard,
+  type LineRequestCard,
   type RequestObservedLine,
   type RequestStatus,
 } from '@hear-my-cart/contracts';
@@ -51,7 +51,7 @@ function entryFor(subject: SubjectName): RequestEntry {
 }
 
 /** Every reachable status of a subject's request, with its card there. */
-function cardsAcrossLife(subject: SubjectName): { status: RequestStatus; card: RequestCard }[] {
+function cardsAcrossLife(subject: SubjectName): { status: RequestStatus; card: LineRequestCard }[] {
   const statuses: readonly RequestStatus[] = [
     'QUEUED',
     'DELIVERED',

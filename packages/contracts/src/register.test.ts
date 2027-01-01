@@ -10,6 +10,7 @@ import {
   CreateLaneRequestSchema,
   CreateLaneResponseSchema,
   DEMO_LANES_PATH,
+  LineRequestCardSchema,
   MAX_HEARTBEAT_MS,
   MIN_HEARTBEAT_MS,
   REGISTER_CLOSE_CODES,
@@ -552,7 +553,7 @@ describe('server events', () => {
       const type = option.shape.type.value;
       expect(Object.keys(option.shape).sort(), type).toEqual(sorted(EVENT_KEYS[type] ?? []));
     }
-    expect(Object.keys(RequestCardSchema.shape).sort()).toEqual(sorted(CARD_KEYS));
+    expect(Object.keys(LineRequestCardSchema.shape).sort()).toEqual(sorted(CARD_KEYS));
     expect(ServerCardSchema.shape.card).toBe(RequestCardSchema);
     expect(ServerCardUpdateSchema.shape.card).toBe(RequestCardSchema);
     expect(Object.keys(ACK_RESULT_KEYS).sort()).toEqual(
@@ -772,7 +773,7 @@ describe('request cards', () => {
   const parsesCard = (value: unknown) => RequestCardSchema.safeParse(value).success;
 
   it('[F06] a card shows item, size, unit price, quantities, status, actions and bindings', () => {
-    const shape = Object.keys(RequestCardSchema.shape);
+    const shape = Object.keys(LineRequestCardSchema.shape);
     for (const key of [
       'requestId',
       'itemName',

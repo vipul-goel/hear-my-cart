@@ -30,6 +30,7 @@ import {
 } from '../effects.js';
 import { createSeededRandom, type RandomSource } from '../kernel/index.js';
 import type { Settlement } from '../reconcile/api.js';
+import { isObservedLine } from '../reconcile/index.js';
 import {
   APPROVED_NOTICE_MS,
   DRAFT_EXPIRY_MS,
@@ -41,11 +42,11 @@ import {
   findRequest,
   meetsRequest,
   type CardFacts,
+  type LineRequestEntry,
   type Proposal,
   type RequestAction,
   type RequestActionType,
   type RequestBook,
-  type RequestEntry,
   type TerminateReason,
 } from './index.js';
 import {
@@ -64,6 +65,7 @@ import {
   commandsOf,
   effectProblems,
   entryProblems,
+  lineRequestEntry,
   makeLine,
   observe,
   snapshot,
@@ -171,8 +173,17 @@ function emptyResults(): Results {
  * What the rules say, written independently of the module under test.
  */
 
+/**
+ * These sequences prepare requests of the four line kinds only, so every request they read is
+ * one: the request with this ID as such, or null when the book does not hold it.
+ */
+function findLineRequest(book: RequestBook, requestId: RequestId): LineRequestEntry | null {
+  const entry = findRequest(book, requestId);
+  return entry === null ? null : lineRequestEntry(entry);
+}
+
 /** Whether an observed bound line meets the request, from the request's own terms. */
-function meetsTerms(entry: RequestEntry, observed: RequestObservedLine): boolean {
+function meetsTerms(entry: LineRequestEntry, observed: RequestObservedLine): boolean {
   const { request, facts } = entry;
   switch (request.kind) {
     case 'setQuantity':
@@ -213,7 +224,7 @@ function eventOf(action: RequestAction): string {
 }
 
 /** What a request is bound to: none of it may change after submission. */
-function binding(entry: RequestEntry): string {
+function binding(entry: LineRequestEntry): string {
   const { request } = entry;
   return snapshot([
     request.requestId,
@@ -254,7 +265,7 @@ function announcedRequest(announcement: Announcement): RequestId | null {
   }
 }
 
-function deeplyFrozen(entry: RequestEntry): boolean {
+function deeplyFrozen(entry: LineRequestEntry): boolean {
   const { request } = entry;
   return (
     Object.isFrozen(entry) &&
@@ -367,9 +378,13 @@ function checkStep(record: StepRecord, tracker: Tracker, results: Results): void
 
   // The module's meetsRequest agrees with the request's terms on every well-formed observed line.
   if (action.type === 'settle' && action.settlement.verdict !== 'failed') {
-    const entry = findRequest(before, action.requestId);
+    const entry = findLineRequest(before, action.requestId);
     const { observed } = action.settlement;
-    if (entry !== null && RequestObservedLineSchema.safeParse(observed).success) {
+    if (
+      entry !== null &&
+      RequestObservedLineSchema.safeParse(observed).success &&
+      isObservedLine(observed)
+    ) {
       results.counts.settlements += 1;
       if (meetsRequest(entry, observed) !== meetsTerms(entry, observed)) {
         fail('verified', `meetsRequest disagrees for ${snapshot(observed)}`);
@@ -503,7 +518,7 @@ function checkStep(record: StepRecord, tracker: Tracker, results: Results): void
   const newlyClosed = after.closed.slice(before.closed.length);
   for (const entry of newlyClosed) {
     tracker.closedText.set(entry.request.requestId, snapshot(entry));
-    if (!deeplyFrozen(entry)) {
+    if (!deeplyFrozen(lineRequestEntry(entry))) {
       fail('terminal', `closed request ${entry.request.requestId} can be edited`);
     }
   }
@@ -524,19 +539,20 @@ function checkStep(record: StepRecord, tracker: Tracker, results: Results): void
   if (new Set(ids).size !== ids.length) fail('open', 'a request appears twice');
 
   // The one request this step may have moved.
-  let moved: { readonly from: RequestEntry | null; readonly to: RequestEntry } | null = null;
+  let moved: { readonly from: LineRequestEntry | null; readonly to: LineRequestEntry } | null =
+    null;
   const previous = before.open;
   if (previous !== null) {
     const current = findRequest(after, previous.request.requestId);
     if (current === null) fail('open', 'the open request left the book');
     else if (current !== previous) {
-      moved = { from: previous, to: current };
+      moved = { from: lineRequestEntry(previous), to: lineRequestEntry(current) };
       if (after.open !== null && after.open !== current) {
         fail('open', 'another request opened as one closed');
       }
     }
   } else if (after.open !== null) {
-    moved = { from: null, to: after.open };
+    moved = { from: null, to: lineRequestEntry(after.open) };
   }
   if (moved === null && (after.open !== before.open || newlyClosed.length > 0)) {
     fail('edges', 'a request changed without a status change');
@@ -611,8 +627,8 @@ function checkStep(record: StepRecord, tracker: Tracker, results: Results): void
 
 function checkMove(
   action: RequestAction,
-  from: RequestEntry | null,
-  to: RequestEntry,
+  from: LineRequestEntry | null,
+  to: LineRequestEntry,
   fail: (rule: Rule, text: string) => void,
   results: Results,
 ): void {
@@ -650,6 +666,7 @@ function checkMove(
     if (
       action.type !== 'settle' ||
       action.settlement.verdict !== 'stale' ||
+      !isObservedLine(action.settlement.observed) ||
       action.settlement.observed.lineVersion <= request.expected.lineVersion ||
       meetsTerms(to, action.settlement.observed)
     ) {
@@ -664,6 +681,10 @@ function checkMove(
     }
     const { observed, origin } = action.settlement;
     results.verifiedOrigins.add(origin);
+    if (!isObservedLine(observed)) {
+      fail('verified', 'VERIFIED without an observed line');
+      return;
+    }
     if (observed.lineVersion <= request.expected.lineVersion) {
       fail('verified', 'VERIFIED without a line at a later version');
     }
@@ -800,7 +821,7 @@ function draftAction(world: World): RequestAction {
 
 function submitAction(world: World): RequestAction {
   const { random, driver } = world;
-  const draft = driver.book.draft;
+  const draft = driver.book.draft === null ? null : driver.draft;
   const roll = random.nextInt(100);
   let draftId: DraftId = UNKNOWN_DRAFT_ID;
   if (draft !== null && roll < 85) draftId = draft.draft.draftId;
@@ -834,7 +855,7 @@ function decisionAction(world: World): RequestAction {
   const requestId = targetId(world);
   const expectedVersion = versionOf(world, requestId);
   if (type !== 'approve') return { type, requestId, expectedVersion };
-  const entry = findRequest(driver.book, requestId);
+  const entry = findLineRequest(driver.book, requestId);
   return {
     type,
     requestId,
@@ -843,7 +864,7 @@ function decisionAction(world: World): RequestAction {
   };
 }
 
-function settlementFor(world: World, entry: RequestEntry | null): Settlement {
+function settlementFor(world: World, entry: LineRequestEntry | null): Settlement {
   const { random } = world;
   const roll = random.nextInt(100);
   if (entry !== null && roll < 50) {
@@ -876,7 +897,7 @@ function settlementFor(world: World, entry: RequestEntry | null): Settlement {
 
 function settleAction(world: World): RequestAction {
   const requestId = targetId(world);
-  const entry = findRequest(world.driver.book, requestId);
+  const entry = findLineRequest(world.driver.book, requestId);
   return { type: 'settle', requestId, settlement: settlementFor(world, entry) };
 }
 
@@ -1099,9 +1120,14 @@ describe('seeded random request sequences', () => {
     expect([...run.statuses].sort()).toEqual([...REQUEST_STATUSES].sort());
     expect([...run.appliedTypes].sort()).toEqual([...ACTION_TYPES].sort());
     // A draft reaches its expiry only through its deadline under the scheduler, so `draftExpired`
-    // cannot occur here; the submission tests cover it.
+    // cannot occur here; the submission tests cover it. `itemOnBill` and `unknownItem` refuse only
+    // a draft of an addition, which these sequences never prepare; the sequences of additions
+    // and topics meet them.
     expect([...run.refusals].sort()).toEqual(
-      REQUEST_REFUSALS.filter((reason) => reason !== 'draftExpired').sort(),
+      REQUEST_REFUSALS.filter(
+        (reason) =>
+          reason !== 'draftExpired' && reason !== 'itemOnBill' && reason !== 'unknownItem',
+      ).sort(),
     );
     for (const kind of [...REQUEST_DEADLINES, 'draftExpiry']) {
       expect(run.fired.get(kind) ?? 0, kind).toBeGreaterThan(0);

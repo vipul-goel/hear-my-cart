@@ -456,7 +456,7 @@ describe('Request record', () => {
     expect(RequestSchema.safeParse(request()).success).toBe(true);
   });
 
-  it('[F06] the request kinds are the four request types', () => {
+  it('[F06] the request kinds that are bound to a line are the four request types', () => {
     expect(RequestSchema.safeParse(request({ kind: 'remove', proposedQuantity: 0 })).success).toBe(
       true,
     );

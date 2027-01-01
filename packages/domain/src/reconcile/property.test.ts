@@ -21,7 +21,7 @@ import { describe, expect, it } from 'vitest';
 import { COMMAND_REJECTIONS, classifyRejection } from '../commands/index.js';
 import type { LedgerRecord } from '../executor/index.js';
 import { createSeededRandom, type RandomSource } from '../kernel/index.js';
-import { meetsRequest, type RequestBook, type RequestEntry } from '../requests/index.js';
+import { meetsRequest, type LineRequestEntry, type RequestBook } from '../requests/index.js';
 import {
   BREAD,
   COFFEE,
@@ -37,7 +37,7 @@ import {
   type Subject,
 } from '../requests/test-support.js';
 import type { LifecycleEvent } from '../requests/transitions.js';
-import { reconcile, type ReconcileInput, type Verdict } from './index.js';
+import { isObservedLine, reconcile, type ReconcileInput, type Verdict } from './index.js';
 import {
   OTHER_BASKET_ID,
   appliedAt,
@@ -121,7 +121,7 @@ interface Case {
   readonly kind: string;
   readonly subject: Subject;
   readonly book: RequestBook;
-  readonly entry: RequestEntry;
+  readonly entry: LineRequestEntry;
 }
 
 interface Generated {
@@ -490,6 +490,11 @@ function check(g: Generated, results: Results): void {
             discountPaise: bound.discountPaise,
           });
     if (JSON.stringify(verdict.observed) !== exact) fail(rule, `observed ${said}, bound ${exact}`);
+    // A request of one of the four line kinds is settled by an observed line, never by an item.
+    if (!isObservedLine(verdict.observed)) {
+      fail(rule, 'settled without an observed line');
+      return;
+    }
     if (verdict.observed.lineVersion <= request.expected.lineVersion) {
       fail(rule, `settled at line version ${String(verdict.observed.lineVersion)}`);
     }

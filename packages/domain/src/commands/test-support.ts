@@ -29,11 +29,12 @@ import {
   markReady,
   type CloseReason,
 } from '../basket/index.js';
-import { createCatalog, type Catalog } from '../catalog/index.js';
+import { STANDARD_VARIANT, createCatalog, type Catalog } from '../catalog/index.js';
 import type { AnnounceEffect, DomainContext, Effect, EventDraft } from '../effects.js';
 import { createIdSource, createSeededRandom, type Result } from '../kernel/index.js';
 import {
   applyCommand,
+  type AddItemCommand,
   type ApplyRiceOfferCommand,
   type CommandApplied,
   type CommandRejection,
@@ -143,6 +144,8 @@ export interface Scene {
   scan(sku: Sku, binding?: Binding): ScanCommand;
   setQuantity(target: Line, absoluteQuantity: number, binding?: Binding): SetQuantityCommand;
   applyOffer(target: Line, binding?: Binding): ApplyRiceOfferCommand;
+  /** An approved addition of the item; it is always bound to a request, by default `REQUEST_ID`. */
+  addItem(sku: Sku, absoluteQuantity: number, binding?: Binding): AddItemCommand;
   /** Applies a command that must apply, checks the result with `expectValidApplied`, returns it. */
   apply(basket: Basket, command: RegisterCommand): CommandApplied;
   /** The rejection of a command that must be refused. */
@@ -194,6 +197,14 @@ export function scene(options: SceneOptions = {}): Scene {
       ...scope(binding),
       lineId: target.lineId,
       expectedLineVersion: binding.version ?? target.version,
+    }),
+    addItem: (sku, absoluteQuantity, binding = {}) => ({
+      type: 'AddItem',
+      ...scope(binding),
+      requestId: binding.requestId ?? REQUEST_ID,
+      sku,
+      variant: STANDARD_VARIANT,
+      absoluteQuantity,
     }),
     apply: (basket, command) => applied(basket, applyCommand(basket, command, catalog, ctx)),
     refuse: (basket, command) => {
