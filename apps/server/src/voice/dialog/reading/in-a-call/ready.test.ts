@@ -219,6 +219,128 @@ describe('[F03] marked ready before every item was read', () => {
   });
 });
 
+describe('[T13][F03] the bill changes while the line at Ready is being said', () => {
+  const CHANGED =
+    'Your basket changed after it was marked ready, so the earlier review total no longer stands.';
+  type Register = CallThatReads['h']['fakes']['register'];
+  const scanTea = (register: Register): unknown => register.scan(TEA);
+  const takeBreadOff = (register: Register): unknown => register.setQuantity(BREAD, 0);
+  const takeRiceOffer = (register: Register): unknown => register.setDiscount(RICE, 4_000);
+
+  /** The cashier edits the ready bill, which takes the basket back to scanning. */
+  function edit({ h }: CallThatReads, change: (register: Register) => unknown): void {
+    change(h.fakes.register);
+    h.fakes.register.setState('SCANNING');
+    h.fakes.pairing.deliver({ kind: 'announcement', announcement: { kind: 'reviewWithdrawn' } });
+  }
+
+  /**
+   * All that is said after such an edit: first that the review does not stand, with the new total, and
+   * then the rest, which is given.
+   */
+  async function saidAfter(
+    call: CallThatReads,
+    change: (register: Register) => unknown,
+  ): Promise<string[]> {
+    call.fresh();
+    edit(call, change);
+    const [withdrawn, ...rest] = await call.heardOut();
+    expect(withdrawn?.startsWith(CHANGED), withdrawn).toBe(true);
+    expect(withdrawn).toMatch(/total is/u);
+    return rest;
+  }
+
+  const TWO_TEAS = 'The line price of tea is three hundred twenty rupees, for two boxes.';
+  const NO_BREAD = 'Bread is no longer on the bill.';
+  const RICE_LESS =
+    'The line price of rice is three hundred sixty rupees, for one bag, after a discount of forty rupees.';
+
+  it.each([
+    ['an item scanned again', scanTea, TWO_TEAS],
+    ['an item taken off', takeBreadOff, NO_BREAD],
+    ['a discount put on', takeRiceOffer, RICE_LESS],
+  ] as const)(
+    '[T13][F03] %s: told once, with the price of a line that stays, and nothing of it is read after that',
+    async (_, change, told) => {
+      const call = await readyCall();
+      await call.h.settle(3_000);
+      expect(await saidAfter(call, change)).toEqual([told]);
+    },
+  );
+
+  it.each([
+    ['7', (call: CallThatReads) => Promise.resolve(call.h.press('7'))],
+    ['"Repeat."', (call: CallThatReads) => call.h.utter('Repeat.')],
+  ] as const)('[T13][F03] the line said again by %s: the same', async (_, again) => {
+    for (const [change, told] of [
+      [scanTea, TWO_TEAS],
+      [takeBreadOff, NO_BREAD],
+      [takeRiceOffer, RICE_LESS],
+    ] as const) {
+      const call = await readyCall();
+      const [ready] = call.fresh();
+      await call.heardOut();
+      await again(call);
+      await call.h.settle(3_000);
+      expect(call.fresh()).toEqual([ready]);
+      expect(await saidAfter(call, change)).toEqual([told]);
+    }
+  });
+
+  it('[T13][F03] a bill with one single line, whose quantity the line says: its price is told too', async () => {
+    const lines = [{ sku: TEA, quantity: 1 }];
+    for (const [change, told] of [
+      [scanTea, TWO_TEAS],
+      [(register: Register) => register.setQuantity(TEA, 0), 'Tea is no longer on the bill.'],
+    ] as const) {
+      const call = await readyCall({ lines });
+      expect(call.fresh()).toEqual([
+        `${READY} One item is on your bill. Tea, one box. Your current total is one hundred sixty rupees. ${READ_EVERY_ITEM}`,
+      ]);
+      await call.h.settle(3_000);
+      expect(await saidAfter(call, change)).toEqual([told]);
+    }
+    const call = await readyCall({ lines: [{ sku: RICE, quantity: 1 }] });
+    await call.h.settle(3_000);
+    expect(await saidAfter(call, takeRiceOffer)).toEqual([RICE_LESS]);
+  });
+
+  it.each(['totals', 'nothing'] as const)(
+    '[T13][F03] with the setting "%s" the count alone is corrected, and of a discount nothing is told but the total',
+    async (level) => {
+      for (const [change, told] of [
+        [scanTea, ['Tea. Two boxes are on the register.']],
+        [takeBreadOff, [NO_BREAD]],
+        [takeRiceOffer, []],
+      ] as const) {
+        const call = await callUnderWay();
+        call.reading.setLevel(level, call.h.view());
+        await call.heardOut();
+        markReady(call);
+        await call.h.settle(3_000);
+        expect(call.fresh()).toEqual([`${READY_1140} ${READ_EVERY_ITEM}`]);
+        expect(await saidAfter(call, change)).toEqual(told);
+      }
+    },
+  );
+
+  it('[T13][F03] back to every item between two such lines: the price is told after the second', async () => {
+    const call = await callUnderWay();
+    call.reading.setLevel('totals', call.h.view());
+    await call.heardOut();
+    markReady(call);
+    await call.h.settle(3_000);
+    expect(await saidAfter(call, scanTea)).toEqual(['Tea. Two boxes are on the register.']);
+    call.reading.setLevel('items', call.h.view());
+    await call.heardOut();
+    markReady(call);
+    await call.h.settle(3_000);
+    expect(await saidAfter(call, scanTea)).toEqual([
+      'The line price of tea is four hundred eighty rupees, for three boxes.',
+    ]);
+  });
+});
+
 describe('[F06] the end of a solo demo', () => {
   const SCANS = [COFFEE, RICE, COFFEE, BREAD, TEA] as const;
 

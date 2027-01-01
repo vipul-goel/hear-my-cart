@@ -1379,6 +1379,30 @@ describe('[T11][F06] Ready, End and the review total', () => {
       ]);
     });
 
+    it('[F03][F06] while every item is read it rests on the line prices too, by the setting each time it is rendered, and its words are the same', () => {
+      const b = bench();
+      const line = readyLine(b);
+      const pricesStated = (everyItem: boolean): readonly unknown[] => {
+        const words = line.render(
+          true,
+          () => billNow(b),
+          false,
+          () => true,
+          everyItem,
+        );
+        expect(words).toBe(`${COUNTED_1140}${EVERY_ITEM}`);
+        return (line.states?.() ?? []).filter(({ field }) => field === 'linePrice');
+      };
+      const prices = [COFFEE, RICE, BREAD, TEA].map((sku) => ({
+        field: 'linePrice',
+        lineId: lineNow(b, sku).lineId,
+        unnamed: true,
+      }));
+      expect(pricesStated(false)).toEqual([]);
+      expect(pricesStated(true)).toEqual(prices);
+      expect(pricesStated(false)).toEqual([]);
+    });
+
     it('[F03][F06] what was taken off is told between them, and an item that came back is not', () => {
       const b = bench();
       b.fakes.register.setQuantity(BREAD, 0);

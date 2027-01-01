@@ -481,6 +481,29 @@ describe('[F06] the words at Ready', () => {
     ]);
   });
 
+  it('[F03][F06] while every item is read the count rests on the line prices too, in the same words', () => {
+    const counts = [coffee, rice, bread, tea].map((sku) => ({ ...quantityOf(sku), unnamed: true }));
+    const prices = [coffee, rice, bread, tea].map((sku) => ({ ...linePrice(sku), unnamed: true }));
+    const bill = sampleView({ state: 'READY' });
+    for (const end of ['readItems', 'key7', 'none'] as const) {
+      const words = readyWords(bill, end, true);
+      expect(words.text).toBe(readyWords(bill, end).text);
+      expect(words.states).toEqual([...counts, ...prices, TOTAL]);
+    }
+    // The line of a bill with one item says its quantity, and not its price.
+    const single = view({ state: 'READY', lines: [line(tea)] });
+    expect(readyWords(single, 'none').states).toEqual([quantityOf(tea), TOTAL]);
+    expect(readyWords(single, 'none', true).states).toEqual([
+      quantityOf(tea),
+      { ...linePrice(tea), unnamed: true },
+      TOTAL,
+    ]);
+    // A price that cannot be given is nothing to rest on.
+    for (const missing of [{ pricesComplete: false }, { discountsComplete: false }]) {
+      expect(readyWords({ ...bill, ...missing }, 'none', true).states).toEqual(counts);
+    }
+  });
+
   it('[F06] what was taken off by name, and after six how many more', () => {
     const lines = [line(coffee), line(rice)];
     const taken = readyWords(
@@ -758,7 +781,9 @@ describe('[F03] what holds for the words of any bill', () => {
       }
       for (const end of ['readItems', 'key7', 'none'] as const) {
         const words = readyWords(bill, end);
-        spoken.push(words);
+        const everyItem = readyWords(bill, end, true);
+        expect(everyItem.text).toBe(words.text);
+        spoken.push(words, everyItem);
         // For one item alone the count is told with its name.
         expect(amountsIn(words.text)).toEqual(total === null ? [] : [total]);
         if (bill.available && bill.state === 'READY' && lines.length > 1) {

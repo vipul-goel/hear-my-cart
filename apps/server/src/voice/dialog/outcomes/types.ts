@@ -81,12 +81,16 @@ export interface OutcomeLine {
    * `mayAsk` is given on a call that reads its bill by itself, and tells whether the line may end by
    * asking something of its own, since a yes said next would be taken up. It is asked once the view
    * was read, as reading the view can end what waits for a yes. Left out on any other call.
+   *
+   * `everyItem` is true while the call reads every item and every change of the bill by itself
+   * (`ReadingDialog.readsItems`). It changes no words, only what they rest on (`states`).
    */
   readonly render: (
     keyed: boolean,
     view: () => BasketView,
     paused: boolean,
     mayAsk?: () => boolean,
+    everyItem?: boolean,
   ) => string;
   /**
    * True on the review total: with `mayAsk` it can end by offering to read every item. The line is

@@ -391,6 +391,13 @@ function takenOffPieces(view: BasketFacts): readonly Piece[] {
   return off.length === 0 ? [] : countRemoved(view, off, 0).pieces;
 }
 
+/** The price of each line that has one to give, as facts that words rest on and do not say. */
+const restingOnPrices = (view: BasketFacts): readonly Question[] =>
+  linesOnBill(view)
+    .filter((line) => linePriceParts(view, line) !== null)
+    .flatMap((line) => about('linePrice', line))
+    .map((fact) => ({ ...fact, unnamed: true }));
+
 /**
  * At Ready: that the basket is marked ready, how many items and units there are, what was taken off,
  * the total, then the last sentence. Otherwise the words are those of the review total
@@ -401,14 +408,28 @@ function takenOffPieces(view: BasketFacts): readonly Piece[] {
  * none. The offer is made only while there are items that can be read: not from a view that is not
  * available, of an empty bill, or once the basket is closed. So whoever waits for a yes to it looks
  * whether the words end with `READ_EVERY_ITEM`.
+ *
+ * With `everyItem`, as while the call reads every item, the count rests on the line prices too. The
+ * words are the same. What changes is the correction, when an item changes while they are being said:
+ * it is the answer with the quantity, the price and any discount, and not the quantity alone, so that
+ * a shopper who only listens hears what the item costs now. Where less is read, only the quantity is
+ * corrected: nobody is told a price or a discount that no line gave.
  */
-export function readyWords(view: BasketView, end: 'readItems' | 'key7' | 'none'): ReadingWords {
+export function readyWords(
+  view: BasketView,
+  end: 'readItems' | 'key7' | 'none',
+  everyItem = false,
+): ReadingWords {
   const pieces: Piece[] = [];
   let offered = false;
   try {
     if (view.available && view.state === 'READY') {
       const ready: Piece = { text: MARKED_READY, states: [] };
-      pieces.push(ready, ...countPieces(view), ...takenOffPieces(view), totalNow(view));
+      const counted = countPieces(view).map(({ text, states }) => ({
+        text,
+        states: everyItem ? [...states, ...restingOnPrices(view)] : states,
+      }));
+      pieces.push(ready, ...counted, ...takenOffPieces(view), totalNow(view));
       if (end === 'key7') pieces.push({ text: REPEAT_KEY, states: [] });
     } else {
       const states = view.available ? totalNow(view).states : [];

@@ -4327,7 +4327,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * On a call that reads its bill the review total ends by offering to read every item, when a yes
    * said next would be taken up (`mayAskToGoOn`). It is then a question of the call's own, and a yes
    * reads the whole bill from its start, as one to "Shall I go on?" does (`listLeft`). When it does
-   * not ask, it offers no list.
+   * not ask, it offers no list. Each rendering is told whether every item is read then, as the count
+   * in the review total rests on more while it is (`OutcomeLine.render`).
    */
   const sayOutcome = (target: FlowSession, line: OutcomeLine, ofRequest: boolean): void => {
     const namesKey = line.place === undefined ? null : keySentence(line.place);
@@ -4343,6 +4344,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         },
         pausedNow(target),
         mayAsk,
+        reading?.readsItems() === true,
       );
       lastWorded = { words, view };
       if (ofRequest) outcomesSince?.push(lastWorded);

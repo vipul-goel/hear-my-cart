@@ -280,7 +280,8 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
    * The review total, worded from the view as it is sent (see the header). It states what its words
    * give of the bill: the total alone, on a call that does not read the bill and when there is no item
    * to read out, when the answer to the total states it (`statedFrom`), so not while the store's
-   * prices or discounts are incomplete.
+   * prices or discounts are incomplete. While every item is read as it is sent, its count rests on the
+   * line prices too (`readyWords`).
    */
   function reviewTotalLine(): OutcomeLine {
     let states: readonly Question[] = [];
@@ -288,12 +289,12 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
       priority: 'answer',
       place: 'linked',
       offersItems: true,
-      render: (keyed, view, paused, mayAsk) => {
+      render: (keyed, view, paused, mayAsk, everyItem) => {
         const now = view();
         // Nothing says it again once the call ends, so the last sentence is not said then.
         const ends = keyed && !billEnded;
         const offers = ends && mayAsk?.() === true;
-        const said = readyWords(now, offers ? 'readItems' : ends ? 'key7' : 'none');
+        const said = readyWords(now, offers ? 'readItems' : ends ? 'key7' : 'none', everyItem);
         if (mayAsk === undefined || (offers && !said.text.endsWith(READ_EVERY_ITEM))) {
           states = statedFrom(now, TOTAL);
           return reviewTotalWords(now, ends, !paused);
