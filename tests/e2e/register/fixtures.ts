@@ -10,10 +10,12 @@ import {
   type Generation,
   type LaneLabel,
   type LineId,
+  type LineTopic,
   type Request,
   type RequestCard,
   type RequestId,
   type RequestStatus,
+  type RequestTopic,
   type Version,
 } from '@hear-my-cart/contracts';
 import type { BasketScope } from '@hear-my-cart/domain/effects';
@@ -67,6 +69,21 @@ export type SeamProposal =
 
 /** The target of a seam request: the SKU of an active line, or a line ID. */
 export type SeamTarget = { readonly sku: string } | { readonly lineId: LineId };
+
+/** An item of the store that is to be added to the bill, and how many of it. */
+export interface SeamAddition {
+  readonly kind: 'addItem';
+  readonly quantity: number;
+}
+
+/** A topic for the cashier. Only a topic of `LineTopic` may be about a line of the bill. */
+export interface SeamTopic<T extends RequestTopic = RequestTopic> {
+  readonly kind: 'topic';
+  readonly topic: T;
+}
+
+/** What a topic alone is about: nothing on the bill. */
+type SeamNoTarget = Readonly<Record<string, never>>;
 
 /** A confirmed request the seam created, as the seam answered, with its basket generation. */
 export interface CreatedRequest {
@@ -126,8 +143,8 @@ export class ServerSide {
    */
   async createRequest(
     lane: LaneLabel,
-    target: SeamTarget,
-    proposal: SeamProposal,
+    target: SeamTarget | SeamNoTarget,
+    proposal: SeamProposal | SeamAddition | SeamTopic,
   ): Promise<CreatedRequest> {
     const response = await this.#request.post(this.#seamUrl(lane, '/requests'), {
       data: { ...target, proposal },
@@ -147,6 +164,21 @@ export class ServerSide {
       status: RequestStatusSchema.parse(fields.status),
       scope,
     };
+  }
+
+  /** A confirmed request to add `quantity` of an item of the store that is not on the bill. */
+  createAddition(lane: LaneLabel, sku: string, quantity: number): Promise<CreatedRequest> {
+    return this.createRequest(lane, { sku }, { kind: 'addItem', quantity });
+  }
+
+  /** A confirmed topic for the cashier, about nothing on the bill. */
+  createTopic(lane: LaneLabel, topic: RequestTopic): Promise<CreatedRequest> {
+    return this.createRequest(lane, {}, { kind: 'topic', topic });
+  }
+
+  /** A confirmed topic for the cashier, about a line of the bill. */
+  createLineTopic(lane: LaneLabel, target: SeamTarget, topic: LineTopic): Promise<CreatedRequest> {
+    return this.createRequest(lane, target, { kind: 'topic', topic });
   }
 
   /** Asks the seam for a request that it is expected to refuse, and returns its answer. */
