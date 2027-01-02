@@ -5,6 +5,7 @@ import type { OpenQuestion } from '../../../services/facade.js';
 import { CALLER_OFF, CALLER_ON, inbound, prompt } from '../../session/playback/test-support.js';
 import { estimatedSpeakingMs } from '../../session/speaking-time.js';
 import { openAnswer } from '../../templates/query/index.js';
+import { createResolver } from '../resolve/index.js';
 import type { CashierAsk, Resolution } from '../types.js';
 import { OFFER_LAPSE_MS } from './conversation.js';
 import {
@@ -42,7 +43,8 @@ import {
  * that the message takes by the call's estimate.
  *
  * Each call is on the sample basket with the fake facades, a real call session and a real consent
- * gate. The resolver answers as the test says.
+ * gate. The resolver answers as the test says, except where the test is about which item an offer
+ * names: there the real resolver reads the words, and the model's reply is the test's.
  */
 
 const NO_DATA = "I don't have that information.";
@@ -191,6 +193,70 @@ describe('[F02][F05] a question that the data cannot answer, alone in its senten
     await pressKey(c.h, '1');
     expect(sentRequests(c.h)).toBe(0);
     expect(requestSteps(c.h)).toEqual([]);
+  });
+});
+
+describe('[F04][T06] the item of the offer is the one of the model’s reply that the words bear out, or none', () => {
+  /** A call that resolves the words itself. The model replies with such a question about these items. */
+  async function asksOf(
+    words: string,
+    replied: readonly string[],
+    teaBefore: boolean,
+  ): Promise<{ readonly h: ConversationHarness; readonly said: string[] }> {
+    let labels = replied;
+    let about: 'noData' | 'linePrice' = 'noData';
+    const h = await staffedCall({
+      parts: (real, deps) => ({
+        ...real,
+        resolver: createResolver({
+          ...deps,
+          intents: {
+            provider: 'fake',
+            propose: ({ candidates }) => {
+              const refs = labels.map((label) => {
+                const found = candidates.find((candidate) => candidate.label.startsWith(label));
+                if (found === undefined) throw new Error('expected that item');
+                return found.ref;
+              });
+              const question = { ask: about, of: 'named', refs, number: 0 } as const;
+              return Promise.resolve({
+                ok: true,
+                intent: { kind: 'questions', questions: [question] },
+              });
+            },
+          },
+        }),
+      }),
+    });
+    calls.push(h);
+    if (teaBefore) {
+      [labels, about] = [['Tea'], 'linePrice'];
+      expect((await sayWords(h, 'How much is the tea?')).join(' ')).toMatch(/\btea\b/iu);
+      [labels, about] = [replied, 'noData'];
+    }
+    return { h, said: await sayWords(h, words) };
+  }
+
+  it.each<readonly [string, string, boolean, readonly string[], 'tea' | 'no item']>([
+    ['the words name it', 'When does the tea expire?', false, ['Tea'], 'tea'],
+    ['the words point at the tea of before', 'When does this expire?', true, ['Tea'], 'tea'],
+    ['the reply gives no item', 'When does this expire?', true, [], 'no item'],
+    ['the words name another item', 'Is the bread fresh?', false, ['Rice'], 'no item'],
+    ['nobody knows the item', 'When does the saffron expire?', false, ['Tea'], 'no item'],
+    ['nothing was spoken of before', 'Is it fresh?', false, ['Tea'], 'tea'],
+    ['several items', 'Are the bread and the tea fresh?', false, ['Bread', 'Tea'], 'no item'],
+  ])('[F04][T06] %s: "%s"', async (_title, words, teaBefore, replied, item) => {
+    const { h, said } = await asksOf(words, replied, teaBefore);
+    expect(said).toEqual([item === 'tea' ? OFFER_ABOUT_TEA : OFFER]);
+    expect(sentRequests(h)).toBe(0);
+
+    await hearToTheEnd(h);
+    await pressKey(h, '1');
+    const [request, ...more] = h.fakes.requests.sent();
+    expect(more).toEqual([]);
+    expect(request).toMatchObject({ kind: 'topic', topic: 'itemQuestion' });
+    const lineId = request !== undefined && 'lineId' in request ? request.lineId : undefined;
+    expect(lineId).toBe(item === 'tea' ? lineOf(h, TEA).lineId : undefined);
   });
 });
 

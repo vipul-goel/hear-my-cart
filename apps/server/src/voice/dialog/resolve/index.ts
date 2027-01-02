@@ -451,10 +451,34 @@ function onlyItemNamed(turn: Turn): ItemId | null {
 }
 
 /**
+ * The item of a question that the data cannot answer. The call offers to ask the cashier about it, so
+ * it is found as the item of a topic for the cashier is (`itemOfTopic`): the single item of the
+ * reply, as far as the caller's words bear it out, and never one that only the words or the memory
+ * give. None when the reply gives none or several, when the words fit several on the bill (`fits`),
+ * and when they ask about another one on the bill, beside that item or in its place ("is the tea, no,
+ * sorry, the bread fresh"). An item that they only deny is not asked about.
+ */
+function itemWithoutData(
+  turn: Turn,
+  { ids }: AskedQuestion,
+  fits: readonly ItemId[],
+): readonly ItemId[] {
+  const [proposed] = ids;
+  if (proposed === undefined || ids.length > 1 || fits.length > 1) return [];
+  const askedOf = turn.sentence.tasks
+    .filter(({ byUnit, parts }) => !byUnit && parts.some(({ kind }) => kind !== 'negation'))
+    .flatMap(({ items }) => items);
+  if (askedOf.some((id) => id !== proposed && turn.bill.lines.has(id))) return [];
+  const id = itemOfTopic(turn.sentence, turn.shelf, proposed, rememberedBy(turn));
+  return id === null ? [] : [id];
+}
+
+/**
  * A question that stands alone. One fact of one line on the bill is a `query`; every other question
  * is an open one, also about an item that is not on the bill. A question that the data cannot answer
  * is never asked back about: when the words leave its item open, it is about none, and the answer is
- * the same short line.
+ * the same short line. Its item is the one to ask the cashier about (`itemWithoutData`), while the
+ * call remembers the items of the words as after every other question.
  */
 function oneQuestion(turn: Turn, question: AskedQuestion): Outcome {
   const asked = needsItems(question)
@@ -471,9 +495,13 @@ function oneQuestion(turn: Turn, question: AskedQuestion): Outcome {
     const asked: Question = { field, lineId: line.lineId };
     return ending(turn, { kind: 'query', question: asked }, found.ids);
   }
+  const ids =
+    question.ask === 'noData'
+      ? itemWithoutData(turn, question, asked.kind === 'which' ? asked.items : [])
+      : found.ids;
   return ending(
     turn,
-    { kind: 'questions', questions: [openQuestion(question, found.ids, turn.bill)], more: false },
+    { kind: 'questions', questions: [openQuestion(question, ids, turn.bill)], more: false },
     found.ids,
   );
 }

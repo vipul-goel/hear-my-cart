@@ -208,6 +208,140 @@ describe('[F02] one question', () => {
   });
 });
 
+describe('[F04] the item of a question that the data cannot answer, which the call offers to ask about', () => {
+  /** "How much is the tea?" is asked and answered first: the tea is then the item spoken of. */
+  const TEA_BEFORE = true;
+  const NOTHING_BEFORE = false;
+
+  it.each<
+    readonly [
+      string,
+      string,
+      boolean,
+      readonly string[],
+      readonly string[],
+      /** The items that "it" can mean afterwards. */
+      readonly string[],
+    ]
+  >([
+    [
+      'the words name the item of the reply',
+      'When does the tea expire?',
+      NOTHING_BEFORE,
+      ['Tea'],
+      ['TEA'],
+      ['TEA'],
+    ],
+    [
+      'the words point at the item spoken of before, and the reply gives it',
+      'When does this expire?',
+      TEA_BEFORE,
+      ['Tea'],
+      ['TEA'],
+      ['TEA'],
+    ],
+    [
+      'the words point at the item spoken of before, and the reply gives none',
+      'When does this expire?',
+      TEA_BEFORE,
+      [],
+      [],
+      ['TEA'],
+    ],
+    [
+      'the words name another item than the reply',
+      'Is the bread fresh?',
+      NOTHING_BEFORE,
+      ['Rice'],
+      [],
+      ['BRD'],
+    ],
+    [
+      'the words name something that nobody knows',
+      'When does the saffron expire?',
+      NOTHING_BEFORE,
+      ['Tea'],
+      [],
+      ['TEA'],
+    ],
+    [
+      'the words point at something, and nothing was spoken of before',
+      'Is it fresh?',
+      NOTHING_BEFORE,
+      ['Tea'],
+      ['TEA'],
+      [],
+    ],
+    [
+      'the reply gives several items',
+      'Are the bread and the tea fresh?',
+      NOTHING_BEFORE,
+      ['Bread', 'Tea'],
+      [],
+      ['BRD', 'TEA'],
+    ],
+    [
+      'the words name several items, and the reply gives one of them',
+      'Are the bread and the tea fresh?',
+      NOTHING_BEFORE,
+      ['Tea'],
+      [],
+      ['BRD', 'TEA'],
+    ],
+    [
+      'the words point at the item spoken of before, and the reply gives another',
+      'When does this expire?',
+      TEA_BEFORE,
+      ['Rice'],
+      [],
+      ['TEA'],
+    ],
+  ])('[F04] %s: "%s"', async (_title, words, teaBefore, replied, item, spokenOf) => {
+    const h = harness();
+    if (teaBefore) {
+      h.answer(askingAbout('Tea', 'linePrice'));
+      await h.say('How much is the tea?');
+    }
+    h.answer(asking(ofNamed('noData', replied)));
+    expect(await h.say(words)).toEqual(questions([about('noData', item)]));
+
+    // What the call remembers comes from the words, whatever item the offer is about.
+    h.answer(asking(ofNamed('unitPrice', [])));
+    const [only, ...others] = spokenOf;
+    expect(await h.say('How much is it?')).toEqual(
+      only !== undefined && others.length === 0
+        ? { kind: 'query', question: { field: 'unitPrice', lineId: h.lineOf(only) } }
+        : whichItem(spokenOf.map((sku) => h.item(sku))),
+    );
+  });
+
+  it.each<readonly [string, string, string, readonly string[]]>([
+    [
+      'two items of the bill, the first replied',
+      'Are the tea and the filter coffee fresh?',
+      'Tea',
+      [],
+    ],
+    [
+      'two items of the bill, the second replied',
+      'Are the tea and the filter coffee fresh?',
+      'Filter coffee',
+      [],
+    ],
+    ['a word that fits two items of the bill', 'Is the coffee fresh?', 'Instant coffee', []],
+    ['the item that was replaced', 'Is the tea, no, sorry, the bread fresh?', 'Tea', []],
+    ['the item that took its place', 'Is the tea, no, sorry, the bread fresh?', 'Bread', ['BRD']],
+    ['the item that is denied', 'Is the bread fresh? I do not mean the tea.', 'Tea', []],
+    ['the item beside it', 'Is the bread fresh? I do not mean the tea.', 'Bread', ['BRD']],
+  ])(
+    '[F04] with both coffees on the bill, %s: "%s", with %s',
+    async (_title, words, label, item) => {
+      const h = harness({ lines: BOTH_COFFEES, answer: asking(ofNamed('noData', [label])) });
+      expect(await h.say(words)).toEqual(questions([about('noData', item)]));
+    },
+  );
+});
+
 describe('[F02] several questions', () => {
   const FIVE: readonly Asking[] = [
     ofNamed('linePrice', ['Tea']),

@@ -71,7 +71,7 @@ describe('[T04] the item of a question', () => {
       : [{ words, asked, item, bill: bill ?? 'sample' } as const];
   });
 
-  it.each(ofOneItem)(
+  it.each(ofOneItem.filter(({ asked }) => asked.ask !== 'noData'))(
     '[F02] "$words" is answered about the $item, also when the reply lists another item',
     async ({ words, asked, item, bill }) => {
       const harness = harnessWith(bill);
@@ -82,6 +82,27 @@ describe('[T04] the item of a question', () => {
           questionsOf(harness, resolution),
           `the reply lists ${other}: ${cameTo(harness, resolution)}`,
         ).toEqual(wanted([asked]));
+      }
+    },
+  );
+
+  // To such a question the call offers a request to the cashier, and its item would be the item of
+  // that request. "The words ... never put another item ... in the place of the one proposed"
+  // (docs/FEATURES.md, F04). So where the reply lists another item than the words name, it is about none.
+  it.each(ofOneItem.filter(({ asked }) => asked.ask === 'noData'))(
+    '[F02][F04] "$words" has no answer in the data, and is about no item when the reply lists another one than the $item',
+    async ({ words, item, bill }) => {
+      const harness = harnessWith(bill);
+      for (const other of ITEM_NAMES.filter((name) => name !== item)) {
+        const resolution = await sayAfresh(
+          harness,
+          words,
+          reply([{ ask: 'noData', items: [other] }]),
+        );
+        expect(
+          questionsOf(harness, resolution),
+          `the reply lists ${other}: ${cameTo(harness, resolution)}`,
+        ).toEqual([{ ask: 'noData', of: 'named', items: [], number: 0 }]);
       }
     },
   );
