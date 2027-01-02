@@ -1072,6 +1072,21 @@ describe('[T04] the limits of the check of a proposed addition', () => {
     expect(h.words(came)).toBe(NOT_ON_BILL);
   });
 
+  it.each([
+    'Get me a filter coffee off the shelf.',
+    'Take a filter coffee out of the rack for me.',
+    'Check out a filter coffee for me.',
+  ])(
+    '[T04] a limit: "%s" is refused as not on the bill, also when the reply adds one, because the call takes the words for a removal or a check',
+    async (words) => {
+      const h = onTheBill();
+      const came = await says(h, words, adding('Filter', 1));
+      expect(came).toEqual({ kind: 'refuse', reason: 'notOnBill', item: h.item('COF-F') });
+      expect(readsBack(came)).toBe(false);
+      expect(h.words(came)).toBe(NOT_ON_BILL);
+    },
+  );
+
   it('[T04] a limit: "Make the filter coffee one." is read back as the addition of one when the reply adds one', async () => {
     const came = await says(onTheBill(), 'Make the filter coffee one.', adding('Filter', 1));
     expect(came).toEqual(addition(1));
