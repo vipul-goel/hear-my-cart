@@ -94,6 +94,17 @@ export interface ReadingDialog {
    */
   sayWhatIsLeft(session: FlowSession): boolean;
   /**
+   * The lines with what the reading still had to tell of the items on the bill, for a call that is about
+   * to end: every item, count, price and discount that differs from what was told, and every removal, from
+   * the bill as it is now, in the reading's own sentences and as many of them as it takes. Without the
+   * total, the store's offers and what follows the first total. What is being said now counts as told, and
+   * so does what the shopper declined (`restDeclined`, `stopped`). None when nothing is left, while less
+   * than every item is read, while the bill cannot be read, and before `start` and after `stop`. It queues
+   * nothing and changes nothing, so a line that waits in the queue is among them: whoever says them stops
+   * the reading.
+   */
+  untold(): readonly string[];
+  /**
    * True when nothing is left to say now and no line of the reading waits or is being said. While
    * the pause before a total still runs, that total is not left to say yet: an item scanned meanwhile
    * comes first. Once the pause is over it is, until it has been said. True before `start` and after

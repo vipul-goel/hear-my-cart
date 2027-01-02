@@ -641,6 +641,16 @@ import {
  *   counts there. When the checkout is cancelled or reset, or the lane's session ends, the closing words
  *   come alone.
  *
+ * What was not told yet (`ReadingDialog.untold`). The cashier can complete the checkout before the reading
+ * has told all that is on the bill, as after quick scans. While every item is read, what is left of the
+ * items is then said before the final bill and the closing words, in the reading's own sentences and as
+ * lines of the words that end the call (`outcomeHeard`): a line of the reading would be dropped there. It
+ * is worded as the announcement comes, as the final bill is, since the bill cannot be read any more as
+ * the lines are sent. What is being said at that moment counts as told. The outcome of a request that
+ * still waits to be said has told nothing, and from then on names no item and no amount, so its change is
+ * among these lines. A fault leaves them out, and nothing else. Cancelled, reset or ended otherwise, a
+ * checkout has none.
+ *
  * Two questions, one yes. The review total can follow right after the answer to a confirmation, and it
  * asks a question of its own. A yes never counts for both, and never for the wrong one:
  * - nothing is asked while a confirmation waits, and a confirmation that comes to wait ends the
@@ -5424,7 +5434,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * when the words say so. A fault while the dialog gives its words is thrown on, to `heard`. `asked`
    * is true for the review total that the caller's own key or words brought: it is their answer, and
    * waits for nothing. As the checkout is completed the dialog is told when the line at Ready was not
-   * heard, and nor was the whole bill after it (see "The final bill").
+   * heard, and nor was the whole bill after it (see "The final bill"), and what the reading has not told
+   * yet is said before its words (see "What was not told yet").
    */
   const outcomeHeard = (
     target: FlowSession,
@@ -5441,7 +5452,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
             told: (sentence) => since.some(({ words }) => words.includes(sentence)),
             counts: reading !== undefined,
           };
-    sayWords(target, outcomes.heard(announcement, asked, unheard), ofRequest);
+    const untold = completed ? (reading?.untold() ?? []) : [];
+    const words = outcomes.heard(announcement, asked, unheard);
+    const first = untold.map((text): OutcomeLine => ({ priority: 'answer', render: () => text }));
+    sayWords(target, { ...words, lines: [...first, ...words.lines] }, ofRequest);
   };
 
   /** The words of the outcomes dialog or the solo dialog: the lines, then the end if they say so. */

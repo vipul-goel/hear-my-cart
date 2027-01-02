@@ -303,7 +303,10 @@ describe('[T11] the sentences of Ready and End', () => {
     expect(caller.heard()).toEqual([reviewTotal(124_000)]);
     await caller.hearOut();
     expect(await cashier.end()).toEqual(APPLIED);
-    expect(caller.heard()).toEqual([CHECKOUT_COMPLETED]);
+    expect(caller.heard()).toEqual([
+      'Bread again. Two loaves now, two hundred rupees.',
+      CHECKOUT_COMPLETED,
+    ]);
   });
 
   it('[T11] a change approved after Ready: the outcome alone gives the new total', async () => {

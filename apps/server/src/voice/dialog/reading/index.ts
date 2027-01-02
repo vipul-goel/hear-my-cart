@@ -12,7 +12,12 @@ import {
 import { NO_ITEMS } from '../../templates/query/bill.js';
 import { BILL_UNAVAILABLE } from '../../templates/query/index.js';
 import { LISTED_AT_ONCE } from '../../templates/query/words.js';
-import { READING_ITEMS, READING_NOTHING, READING_TOTALS } from '../../templates/reading/index.js';
+import {
+  READING_ITEMS,
+  READING_NOTHING,
+  READING_TOTALS,
+  readingWords,
+} from '../../templates/reading/index.js';
 import { SHALL_I_GO_ON } from '../controller/open-answers.js';
 import { holdOf, type CallNow } from './holds.js';
 import {
@@ -84,6 +89,9 @@ export {
  * the caller says "stop" or sets how much is read. Of the last one only what no other line has told
  * since, as an answer that reads the whole bill does. What the caller declined counts as told for what
  * is read by itself (`told`), and is still part of such an answer.
+ *
+ * When the call is about to end with something left that it would have read by itself, the conversation
+ * says that in lines of its own (`untold`), as no line of the reading is sent any more then.
  *
  * "Shall I go on?" in the opening. A yes goes on at the first item that was not told yet
  * (`placeToGoOn`). An item that was told and has changed since is told as a change, once, by the
@@ -789,6 +797,24 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
           return true;
         },
         false,
+      ),
+
+    untold: (): readonly string[] =>
+      guarded(
+        'untold',
+        () => {
+          if (call === null || level !== 'items') return [];
+          const view = viewNow();
+          if (!view.available) return [];
+          const left = leftToTell(view, toldSoFar());
+          const lines: string[] = [];
+          for (let at = 0; at < left.length; at += TOLD_AT_ONCE) {
+            lines.push(readingWords(view, left.slice(at, at + TOLD_AT_ONCE)).text);
+          }
+          // Facts that no words can be made of give none.
+          return lines.filter((text) => text !== '');
+        },
+        [],
       ),
 
     over: (): boolean =>

@@ -898,7 +898,7 @@ describe('[T04][T06] the basket or the lane ends while the line waits', () => {
   ];
 
   it.each(CASES.flatMap((one) => ENDS.map((ending) => ({ ...one, ending }))))(
-    '[T04][T06][F05] $what, while $waits.question waits, and then $ending.how: the closing words are the last, and nothing of the line is said before or after them, but for the final bill when the line at Ready waited and the checkout is finished',
+    '[T04][T06][F05] $what, while $waits.question waits, and then $ending.how: the closing words are the last, and nothing of the line is said before or after them, but for the final bill when the line at Ready waited and the checkout is finished; an edit that was not told yet is told before them when the checkout is finished and every item is read',
     async ({ waits, ending, ...news }) => {
       for (const level of [undefined, ...LEVELS]) {
         const call = await asked({ ...news, waits }, level);
@@ -908,10 +908,14 @@ describe('[T04][T06] the basket or the lane ends while the line waits', () => {
         await h.settle(A_WHILE_MS);
         ending.end(call);
         await h.settle(ALL_SAID_MS);
-        // Nobody is sent away from a finished checkout without the bill (final-bill.test.ts).
+        // Nobody is sent away from a finished checkout without the bill, nor, while every item is read,
+        // without a change to it that was not told yet (final-bill.test.ts).
         const unheard = news.what === MARKED_READY.what && ending.says === CLOSING;
+        const untold =
+          news.what === EDITED_AFTER_READY.what && ending.says === CLOSING && level === 'items';
         const finalBill = level === undefined ? TOTAL : `${FIVE_UNITS} ${TOTAL}`;
-        expect(h.fresh()).toEqual(unheard ? [finalBill, CLOSING] : [ending.says]);
+        const first = unheard ? [finalBill] : untold ? ['Tea was taken off your bill.'] : [];
+        expect(h.fresh(), level ?? 'no reading').toEqual([...first, ending.says]);
         expect(steps(call)).toHaveLength(before);
         expect(h.types().at(-1)).toBe('end');
       }
