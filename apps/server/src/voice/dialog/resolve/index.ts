@@ -38,9 +38,9 @@ import type {
   ResolveRefusal,
 } from '../types.js';
 import {
+  asksOnlyOfALine,
   asksToHave,
   countOfAddition,
-  countSaid,
   holdsBack,
   isAddQuantity,
   itemOfTopic,
@@ -48,6 +48,7 @@ import {
   itemsOfAddition,
   kindToHave,
   namesNone,
+  namesOtherItem,
   onlyConfirms,
   placesOfTopic,
   refusesTopic,
@@ -146,15 +147,16 @@ export { CLARIFICATION_LIMIT } from './recovery.js';
  * comes from the view and the application's checks, and an unclear target ends in a question,
  * never an action. A change is given only as it was proposed, for the line it was proposed for; the
  * caller's own words can refuse it or have a question asked, and never alter it. No list of
- * sentences or verbs is a condition for a change. A request that changes no line, for an item of the
- * store to be added or for the cashier's help, is worked out from the bill and the caller's own
- * words as far as they say it: which item is to be added and how many, whatever form the proposal
- * has, and which item a topic is about (`storeItemWanted`, `forCashier`). While the call's own
- * question which item is to be added is the last thing asked, an item that it offers is added only
- * when the reply itself holds the addition of that very item, and never when the answer denies the
- * item or puts it off (`afterQuestionToAdd`). The resolver never drafts,
- * sends or changes anything; it only says what the utterance leads to, and every request is read
- * back before a yes can send it. Nothing the caller or the model said is logged or spoken.
+ * sentences or verbs is a condition for a change. A request that changes no line is given only as
+ * it was proposed too (`forCashier`): an item of the store is added only when the reply itself holds
+ * the addition of that very item, with the number of that proposal, and a topic for the cashier is
+ * about the item that the reply names for it, or about none. The caller's own words can refuse such
+ * a proposal or have a question asked, and never make a request of their own: words that ask to
+ * have an item of the store, with no addition of it in the reply, are asked for again
+ * (`askedToHave`). An answer to the call's own question which item is to be added is no addition
+ * when it denies the item or puts it off (`afterQuestionToAdd`). The resolver never drafts, sends or
+ * changes anything; it only says what the utterance leads to, and every request is read back before
+ * a yes can send it. Nothing the caller or the model said is logged or spoken.
  */
 
 /** The message of the one log line per utterance: the resolution's kind and reason, nothing else. */
@@ -574,7 +576,14 @@ function proposedChange(
 /** A proposed change against the words that are about its item. */
 function draftFrom(turn: Turn, intent: Draft, id: ItemId, words: WordsAboutItem): Outcome {
   const line = turn.bill.lines.get(id);
-  if (line === undefined) return refusing(turn, 'notOnBill', [id]);
+  if (line === undefined) {
+    // "Add 150 filter coffees" as a quantity: more of an item of the store than a request can hold.
+    const tooMany =
+      intent.kind === 'quantityDraft' &&
+      asksToHaveOffBill(turn, id) &&
+      countOfAddition(words, intent.absoluteQuantity) === 'outOfRange';
+    return tooMany ? refusingToAdd(turn, [id]) : refusing(turn, 'notOnBill', [id]);
+  }
   switch (checkDraftWords(intent, words, line.quantity)) {
     case 'ok':
       return proposedChange(turn, intent, line, id, words);
@@ -641,6 +650,18 @@ function soldOffBill(bill: Bill, ids: readonly ItemId[]): readonly ItemId[] {
   return inCatalogOrder(bill, ids).filter((id) => sold.has(id) && !bill.lines.has(id));
 }
 
+/**
+ * True when the words ask to have this item and name it by a word of its name, and it is an item of
+ * the store that has no line on the bill (`itemToHave`, read for this item alone: what the same
+ * words ask of other items does not change it).
+ */
+function asksToHaveOffBill(turn: Turn, id: ItemId): boolean {
+  const others = turn.shelf.items.map((item) => item.id).filter((other) => other !== id);
+  return (
+    soldOffBill(turn.bill, [id]).length > 0 && itemToHave(turn.sentence, turn.shelf, others) === id
+  );
+}
+
 /** A request that the reply says lacks its item, its count, or a count that a line can hold. */
 function lacking(
   turn: Turn,
@@ -654,10 +675,7 @@ function lacking(
     if (against !== null) return against;
     if (!turn.bill.lines.has(target)) {
       // "Add 150 filter coffees": more of an item the store sells than a request can hold.
-      const tooMany =
-        intent.change === 'range' &&
-        soldOffBill(turn.bill, [target]).length > 0 &&
-        asksToHave(turn.sentence, [target]);
+      const tooMany = intent.change === 'range' && asksToHaveOffBill(turn, target);
       return tooMany ? refusingToAdd(turn, [target]) : refusing(turn, 'notOnBill', [target]);
     }
     if (intent.change === 'range') return refusing(turn, 'quantityOutOfRange', [target]);
@@ -677,7 +695,15 @@ function lacking(
       sold.length > 1 &&
       sold.length === wanted.ids.length &&
       asksToHave(turn.sentence, sold);
-    return open ? askWhich(turn, sold, true) : refusing(turn, 'notOnBill', wanted.ids);
+    if (open) return askWhich(turn, sold, true);
+    // "Add 150 filter coffees", as above, when the reply names no item.
+    const [only] = wanted.ids;
+    const tooMany =
+      intent.change === 'range' &&
+      wanted.ids.length === 1 &&
+      only !== undefined &&
+      asksToHaveOffBill(turn, only);
+    return tooMany ? refusingToAdd(turn, wanted.ids) : refusing(turn, 'notOnBill', wanted.ids);
   }
   const items = itemsOf(wanted);
   if (intent.change === 'range') return refusing(turn, 'quantityOutOfRange', items);
@@ -793,8 +819,6 @@ function request(
     return forCashier(turn, intent, target, elsewhere);
   }
   if (pending !== null && answers) return answer(turn, pending, intent, target);
-  const added = asksForMore(intent) ? storeItemWanted(turn, intent, target, elsewhere) : null;
-  if (added !== null) return added;
   if (intent.kind === 'clarify') return lacking(turn, intent, target, elsewhere);
   if (target === null) return recovering(turn, UNUSABLE_REPLY);
   return drafted(turn, intent, target, elsewhere);
@@ -802,9 +826,9 @@ function request(
 
 /**
  * True for a proposal that something is to be there, or more of it: an addition, a quantity, a change
- * upwards, and a request that lacks its item or its count. Between an addition and a change of a line
- * the application decides (`oneOfAKind`, `storeItemWanted`), so each of these forms can stand for
- * either. A removal and a check cannot.
+ * upwards, and a request that lacks its item or its count. Words that fit an item on the bill and
+ * another that the store sells are asked about under each of these forms (`oneOfAKind`). A removal
+ * and a check are not such.
  */
 function asksForMore(intent: IntentRequest): boolean {
   switch (intent.kind) {
@@ -840,49 +864,21 @@ function oneOfAKind(
     : null;
 }
 
-/** The number that a proposal of a quantity gives for an item with no line; null when it gives none. */
-function countProposed(intent: Exclude<IntentRequest, CashierIntent>): number | null {
-  if (intent.kind === 'quantityDraft') return intent.absoluteQuantity;
-  return intent.kind === 'relativeQuantityDraft' ? intent.delta : null;
-}
-
-/**
- * Words that ask to have exactly one item of the store that has no line on the bill are an addition
- * of that item, when the reply lacks the item or takes it for a change of a line ("add a filter
- * coffee" as a quantity of one, "I want two more filter coffees" as a change by two). The reply is
- * about that item or about none. The count is the one it gives, or else the number the words say, or
- * one, and it is checked against the words as that of every addition. Null when the words are not
- * such: "remove the filter coffee" stays about an item that is not on the bill.
- */
-function storeItemWanted(
-  turn: Turn,
-  intent: Exclude<IntentRequest, CashierIntent>,
-  target: ItemId | null,
-  elsewhere: readonly ItemId[],
-): Outcome | null {
-  const id = itemToHave(turn.sentence, turn.shelf, elsewhere);
-  if (id === null || (target !== null && target !== id)) return null;
-  if (soldOffBill(turn.bill, [id]).length === 0) return null;
-  // "Add 150 filter coffees": more than a request can hold.
-  if (intent.kind === 'clarify' && intent.change === 'range') return refusingToAdd(turn, [id]);
-  const quantity = countProposed(intent) ?? countSaid(wordsAbout(turn.sentence, id));
-  if (quantity === null) return recovering(turn, UNUSABLE_REPLY);
-  return addition(turn, turn.sentence, id, quantity, elsewhere);
-}
-
 /**
  * A proposed request for the cashier that changes no line, after the checks of every request
- * (`request`). The application decides what it is:
+ * (`request`). It is read back as proposed, or not at all:
  * - an item to add that has a line on the bill is no addition: it is so many more of that item, a
  *   relative change, with every check that one gets;
  * - an item of the store with no line on the bill is an addition of the proposed count, unless the
  *   caller's own words are no request (`wordsOfAddition`), fit other items as well, which is asked
- *   about (`itemsOfAddition`), or say another count (`countOfAddition`). It is never refused as not
- *   on the bill;
- * - a topic is about a line only when it is one of the two topics that can be, and its item is one
- *   that the caller's words bear out (`topicItem`) and that has a line on the bill; in every other
- *   case it is about no item. Words that only confirm or approve ask the cashier for nothing
- *   (`onlyConfirms`).
+ *   about (`itemsOfAddition`), or say another count (`countOfAddition`). It is refused as not on
+ *   the bill only when all that the words ask of the item can be asked of a line alone: that it
+ *   goes, or that it is checked (`asksOnlyOfALine`);
+ * - a topic is about the item that the reply names for it, when it is one of the two topics that
+ *   can be about a line, the caller's words bear that item out (`topicItem`) and it has a line on
+ *   the bill; otherwise it is about no item. When the words name another item for it than the reply
+ *   does, nothing is read back and the caller is asked to say it again (`namesOtherItem`). Words
+ *   that only confirm or approve ask the cashier for nothing (`onlyConfirms`).
  * Words that only answer a question of the call are read with the words that began the task.
  */
 function forCashier(
@@ -903,10 +899,14 @@ function forCashier(
       return answered === null ? ending(turn, UNSUPPORTED) : recovering(turn, UNUSABLE_REPLY);
     }
     const { topic } = intent;
-    const about = isLineTopic(topic) ? topicItem(turn, sentence, target, elsewhere) : null;
+    const about = isLineTopic(topic) ? topicItem(turn, sentence, target) : null;
     const line = about === null ? undefined : turn.bill.lines.get(about);
-    const named = line === undefined || about === null ? [] : [about];
+    const named = about === null ? [] : [about];
     if (answered?.asking === true || refusesTopic(sentence)) return noRequest(turn, named);
+    // "Ask the cashier about the tea", proposed as a question about the rice: neither is read back.
+    if (namesOtherItem(sentence, turn.shelf, target, elsewhere)) {
+      return recovering(turn, UNUSABLE_REPLY);
+    }
     const raised: TopicToRaise =
       line !== undefined && isLineTopic(topic)
         ? { topic, lineId: line.lineId }
@@ -923,30 +923,27 @@ function forCashier(
   }
   if (!turn.bill.items.has(target)) return recovering(turn, UNUSABLE_REPLY);
   if (answered?.asking === true) return refusing(turn, 'notARequest', [target]);
-  return addition(turn, sentence, target, intent.quantity, elsewhere);
+  return addition(turn, sentence, target, intent.quantity, elsewhere, answered);
 }
 
 /**
- * The item of a proposed topic that can be about a line, as far as the words bear it out: one that
- * they name, or that they point at without a name, by what the call remembers (`itemOfTopic`). Null
- * when the words speak against the item of the proposal or of no item at all. `elsewhere` holds the
- * items of the other requests of the same reply.
+ * The item of a proposed topic that can be about a line: the item of the proposal, when the words
+ * name it, or name no item and point at it by what the call remembers (`itemOfTopic`), and it has a
+ * line on the bill. Null in every other case, and never another item.
  */
-function topicItem(
-  turn: Turn,
-  sentence: Sentence,
-  target: ItemId | null,
-  elsewhere: readonly ItemId[] = [],
-): ItemId | null {
-  return itemOfTopic(sentence, turn.shelf, target, rememberedBy(turn), elsewhere);
+function topicItem(turn: Turn, sentence: Sentence, target: ItemId | null): ItemId | null {
+  const id = itemOfTopic(sentence, turn.shelf, target, rememberedBy(turn));
+  return id !== null && turn.bill.lines.has(id) ? id : null;
 }
 
 /**
- * An addition of an item of the store that has no line on the bill, with the count that was proposed
- * or that the words say, once the caller's own words bear it out: they ask for it
- * (`wordsOfAddition`), fit no other item as well, which is asked about (`itemsOfAddition`), and say
+ * An addition of an item of the store that has no line on the bill, as it was proposed: that item
+ * with that count, once the caller's own words bear it out: they ask for it (`wordsOfAddition`), do
+ * not only ask what can be asked of a line alone, which is refused as not on the bill
+ * (`asksOnlyOfALine`), fit no other item as well, which is asked about (`itemsOfAddition`), and say
  * that count (`countOfAddition`). A count that does not follow from them is never altered to fit.
- * `sentence` holds the words that began the task too, when these only answer a question of the call.
+ * `answered` is the question of the call that the words only answer, or null: then `sentence` holds
+ * the words that began the task too, and an answer that asks or tells something chooses no item.
  */
 function addition(
   turn: Turn,
@@ -954,6 +951,7 @@ function addition(
   target: ItemId,
   quantity: number,
   elsewhere: readonly ItemId[],
+  answered: Pending | null,
 ): Outcome {
   const item = turn.bill.items.get(target);
   if (item === undefined) return recovering(turn, UNUSABLE_REPLY);
@@ -965,6 +963,18 @@ function addition(
     case 'asks':
       break;
   }
+  // "Is there filter coffee?" and "I already took a filter coffee", in answer to "Which coffee do
+  // you mean?": the answer asks or tells something, as for an item of the bill (`answer`). Nothing
+  // is read back, and the question stays open. Words that put the item off are declined later.
+  const states = statesSomething(turn.sentence) && !onlySaysYes(turn.said, turn.sentence);
+  if (answered !== null && states && !holdsBack(everyWord(turn))) {
+    return recovering(turn, UNUSABLE_REPLY);
+  }
+  // "Remove the filter coffee" and "check the price of the filter coffee", proposed as an addition
+  // of it: the words speak of a line, and the item is not on the bill. An answer to the call's
+  // question is about the items that the question offered, when the item is one of them.
+  const offered = answered?.items.includes(target) === true ? answered.items : [target];
+  if (asksOnlyOfALine(sentence, offered)) return refusing(turn, 'notOnBill', [target]);
   // The words decide which item it is, as for an item of the bill: "add a coffee" fits each coffee
   // the store sells, whichever one was proposed.
   const meant = itemsOfAddition(sentence, target, elsewhere);
@@ -1051,18 +1061,6 @@ const itemsOffered = (resolution: Resolution): readonly ItemId[] =>
   resolution.kind === 'clarify' && resolution.question.kind === 'whichItem'
     ? resolution.question.items.map(itemIdOf)
     : [];
-
-/**
- * The item that a request is about: the one its reply names, or else the one that the addition it
- * came to names, which the words gave (`storeItemWanted`). The words about that item are the
- * request's own, and no other request.
- */
-const itemAbout = (target: ItemId | null, { resolution }: Outcome): ItemId | null => {
-  if (target !== null) return target;
-  return resolution.kind === 'cashier' && resolution.asked.kind === 'addition'
-    ? itemIdOf(resolution.asked.item)
-    : null;
-};
 
 /**
  * True when the words only answer the call's question. They hold no request but the one it belongs
@@ -1163,17 +1161,16 @@ function besideTopic(
 function oneRequest(turn: Turn, intent: IntentRequest, target: ItemId | null): Outcome {
   const outcome = request(turn, intent, target);
   if (onlyAnswers(turn)) return outcome;
-  const about = itemAbout(target, outcome);
   const missed =
     intent.kind === 'topicDraft'
       ? besideTopic(turn, outcome, intent, target)
-      : missedRequests(turn, outcome, intent, about);
+      : missedRequests(turn, outcome, intent, target);
   const placed: PlacedRequest[] = [
     ...missed.map((said) => ({
       place: said.place,
       left: leftRequest(turn.bill, said.what, namedBy(said)),
     })),
-    ...wishesLeft(turn, outcome, [intent], () => about),
+    ...wishesLeft(turn, outcome, [intent], () => target),
   ];
   const left = placed.toSorted((one, other) => one.place - other.place).map((one) => one.left);
   return withBeside(outcome, { questions: [], more: false, left });
@@ -1240,7 +1237,7 @@ function leftOf(
   asked: readonly ItemId[],
 ): readonly LeftRequest[] {
   const [first, ...rest] = requests;
-  const target = itemAbout(targetOf(first), outcome);
+  const target = targetOf(first);
   const mentioned = [...rest.map(targetOf).filter((id) => id !== null), ...asked];
   const topics = requests.flatMap((one) => (one.kind === 'topicDraft' ? [one.topic] : []));
   const missed = [
@@ -1269,8 +1266,7 @@ function leftOf(
     if (one.kind === 'topicDraft') {
       // A topic for the cashier is named by what it is, with its item when it has one that the words
       // name, and takes no words.
-      const others = requests.flatMap((other) => (other === one ? [] : (targetOf(other) ?? [])));
-      const about = isLineTopic(one.topic) ? topicItem(turn, turn.sentence, id, others) : null;
+      const about = isLineTopic(one.topic) ? topicItem(turn, turn.sentence, id) : null;
       place(what, about === null ? [] : [about], one.topic);
     } else if (id === null) {
       const at = missed.findIndex(
@@ -1355,8 +1351,7 @@ const askedQuestions = (
 /**
  * The items of the store that the call's own question offers to add ("Which coffee do you mean:
  * instant coffee or filter coffee?", asked after "add a coffee"), while that question is the last
- * thing that the call asked: the memory holds no other. None when no such question waits, or when it
- * belongs to words that can make no request (`Pending.asking`).
+ * thing that the call asked: the memory holds no other. None when no such question waits.
  */
 function offeredToAdd(turn: Turn): readonly ItemId[] {
   return offeredBy(turn.memory.pending, turn);
@@ -1368,7 +1363,7 @@ function offeredToAdd(turn: Turn): readonly ItemId[] {
  * lines of the bill, also when one of them has gone since, and that item is then not on the bill.
  */
 function offeredBy(pending: Pending | null, turn: Turn): readonly ItemId[] {
-  if (pending === null || pending.kind !== 'whichItem' || pending.asking) return [];
+  if (pending === null || pending.kind !== 'whichItem') return [];
   const sold = soldOffBill(turn.bill, pending.items);
   if (sold.length === 0) return sold;
   const task = readSentence(readWords(pending.taskText, turn.said.nouns), turn.shelf);
@@ -1385,9 +1380,9 @@ function offeredLast(turn: Turn): readonly ItemId[] {
 }
 
 /**
- * The recovery prompt for words about an item that the call's question offers to add. The question
- * stays open: for words that began a task of their own, everything is remembered as it was before
- * them.
+ * The recovery prompt for words about an item of the store that is to be added and that the reply
+ * does not add. A question of the call that waits stays open: for words that began a task of their
+ * own, everything is remembered as it was before them.
  */
 function askedAgain(turn: Turn): Outcome {
   return turn.memory.pending === null
@@ -1593,38 +1588,26 @@ function withoutQuestionBack(
 
 /**
  * What a reply led to while the call's question which item is to be added was the last thing asked.
- * An addition of an item offered is read back only when the reply itself holds the addition of that
- * very item (`holdsAdditionOf`), and such an answer never ends in:
+ * An addition is read back only from a reply that holds it (`forCashier`), and an answer to that
+ * question never ends in:
  * - an addition, when the answer denies something or puts it off (`holdsBack`): it is declined, as
  *   every question of the call that the caller answers with a no, and the task is forgotten;
- * - an addition of an item offered that the application read from the words, for a reply that holds
- *   no addition of it: a quantity or a change of that item, a request about another item, or a
- *   question back. The words alone never add it, however plainly they ask for it. The caller is
- *   asked to say it again, and the question stays open;
  * - "not on the bill" for an item that the call itself offered to add, whatever the reply is. Words
  *   that deny it, put it off or decline are declined; for any others the caller is asked to say it
- *   again as well, or is told the limits of a number to add when the reply says that the number is
- *   out of range;
+ *   again, and the question stays open, or is told the limits of a number to add when the reply
+ *   says that the number is out of range;
  * - the end of the task because the call would ask which item a second time, when the words name
  *   one item offered and nothing on the bill: the caller is asked to say it again.
  * Words that name none of the items offered and choose none ("that one", "both") are not meant.
  */
-function afterQuestionToAdd(
-  turn: Turn,
-  intent: Intent,
-  itemOf: (ref: IntentRef | undefined) => ItemId | null,
-  outcome: Outcome,
-): Outcome {
+function afterQuestionToAdd(turn: Turn, intent: Intent, outcome: Outcome): Outcome {
   const offered = offeredLast(turn);
   const pending = turn.before.pending;
   if (pending === null || offered.length === 0) return outcome;
   const { resolution } = outcome;
   if (resolution.kind === 'cashier' && resolution.asked.kind === 'addition') {
     // Words that began a task of their own are no answer that could deny the question.
-    if (turn.memory.pending !== null && holdsBack(everyWord(turn))) return declined();
-    const added = itemIdOf(resolution.asked.item);
-    const proposed = !offered.includes(added) || holdsAdditionOf(intent, added, itemOf);
-    return proposed ? outcome : askedAgain(turn);
+    return turn.memory.pending !== null && holdsBack(everyWord(turn)) ? declined() : outcome;
   }
   const { onBill, offBill } = turn.mentions;
   const named =
@@ -1647,6 +1630,27 @@ function afterQuestionToAdd(
   return askedAgain(turn);
 }
 
+/**
+ * Where a resolution ends in "... is not on the bill.", the words decide whether that is the line
+ * (docs/FEATURES.md, F04). They choose a line and never make a request:
+ * - words that were not all read do not say what was asked of the item: the caller is asked to say
+ *   it again in fewer words;
+ * - of an item of the store that the words ask to have (`asksToHaveOffBill`), the call does not say
+ *   that it is not on the bill, whatever the reply made of them. Only a reply that holds the
+ *   addition of that item is read back, so the caller gets the recovery prompt, and a question of
+ *   the call that waits stays open.
+ * What else the sentence held stays named as it was.
+ */
+function askedToHave(turn: Turn, outcome: Outcome): Outcome {
+  const { resolution } = outcome;
+  if (resolution.kind !== 'refuse' || resolution.reason !== 'notOnBill') return outcome;
+  const { item, beside } = resolution;
+  const toHave = item !== null && asksToHaveOffBill(turn, itemIdOf(item));
+  if (turn.heard === 'all' && !toHave) return outcome;
+  const again = turn.heard === 'all' ? askedAgain(turn) : refusing(turn, 'notAllHeard');
+  return beside === undefined ? again : withBeside(again, beside);
+}
+
 /** The resolution of a reply, with the bill as it is now. */
 function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, turn: Turn): Outcome {
   if (!reply.ok) return recovering(turn, recoverFrom(reply.failure));
@@ -1666,12 +1670,12 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
   // they go on to nothing else, or the rest of the reply comes to nothing but the item of the answer.
   const addsToo = other !== null && requestsOf(other) < requestsOf(intent);
   if (answered !== null && other !== null && (!addsToo || saysMore(turn, answered))) {
-    const first = afterQuestionToAdd(turn, intent, itemOf, byReply(other, target, itemOf, turn));
+    const first = afterQuestionToAdd(turn, intent, byReply(other, target, itemOf, turn));
     if (!addsToo || !endsAtItem(first.resolution, answered)) {
-      return besideAnswer(turn, first, answered);
+      return askedToHave(turn, besideAnswer(turn, first, answered));
     }
   }
-  return afterQuestionToAdd(turn, intent, itemOf, byReply(intent, target, itemOf, turn));
+  return askedToHave(turn, afterQuestionToAdd(turn, intent, byReply(intent, target, itemOf, turn)));
 }
 
 /** What the reply leads to, checked against the words, the memory and the bill. */

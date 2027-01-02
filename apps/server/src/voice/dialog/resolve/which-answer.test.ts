@@ -572,11 +572,15 @@ describe('[T06] only a reply that holds the addition of that very item makes an 
     }
   });
 
-  it('[T04] with no question before them the same words are the addition, as the words ask for it', async () => {
+  it('[T04] with no question before them the same words are no addition by themselves either, and are one when the reply proposes it', async () => {
     for (const answer of [lacking('item'), settingTo('Filter', 1)]) {
       const h = harness({ lines: NO_COFFEE });
-      expect(await says(h, 'I want the filter coffee.', answer)).toEqual(addition(1));
+      expect(await says(h, 'I want the filter coffee.', answer)).toEqual(UNUSABLE);
     }
+    const proposed = harness({ lines: NO_COFFEE });
+    expect(await says(proposed, 'I want the filter coffee.', adding('Filter', 1))).toEqual(
+      addition(1),
+    );
   });
 });
 
@@ -902,12 +906,31 @@ describe('[T06] words for more than one that give no number are never one unit',
     },
   );
 
+  it.each(['lots of', 'a bunch of', 'a handful of'])(
+    '[T06] "%s" gives no number either: the caller is asked to say it again, whatever the reply is',
+    async (amount) => {
+      for (const words of [`Add ${amount} filter coffee.`, `I want ${amount} filter coffees.`]) {
+        for (const [how, answer] of REPLIES) {
+          const h = harness({ lines: NO_COFFEE });
+          expect(await says(h, words, answer), `${words} (${how})`).toMatchObject(UNUSABLE);
+        }
+      }
+    },
+  );
+
+  it('[T04] "many" in a word of thanks counts nothing: "Add a filter coffee, many thanks." is one', async () => {
+    const h = harness({ lines: NO_COFFEE });
+    expect(await says(h, 'Add a filter coffee, many thanks.', adding('Filter', 1))).toEqual(
+      addition(1),
+    );
+  });
+
   it('[T04] "some" stays one unit, and words that count no goods change nothing', async () => {
     for (const words of ['Add some filter coffee.', 'Add filter coffee in a few minutes.']) {
       const h = harness({ lines: NO_COFFEE });
       expect(await says(h, words, adding('Filter', 1)), words).toEqual(addition(1));
       const lacks = harness({ lines: NO_COFFEE });
-      expect(await says(lacks, words, lacking('item')), words).toEqual(addition(1));
+      expect(await says(lacks, words, lacking('item')), words).toEqual(UNUSABLE);
     }
   });
 

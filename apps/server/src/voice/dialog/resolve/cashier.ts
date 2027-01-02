@@ -16,22 +16,24 @@ import { hasIndefiniteAmount, readWords, stem } from './words.js';
 /*
  * What the caller's own words make of a proposal to ask the cashier for an item of the store, or for
  * help with a topic. A proposal is used only as far as the words bear it out: they can refuse it or
- * have a question asked. No count is read back that they do not say, and no item that they neither
- * name nor point at.
- *
- * Where the words themselves say what is wanted, they decide, whatever form the proposal has:
- * - words that ask to have one item of the store that has no line on the bill are an addition of it
- *   (`itemToHave`), with the number that they say, or one (`countSaid`, `countOfAddition`);
+ * have a question asked, and they never make a request or put another item or number in its place.
+ * No count is read back that they do not say, and no item that they neither name nor point at:
+ * - an addition is read back with the proposed count only when that count follows from the words:
+ *   a number that they say, or one when they say none (`countOfAddition`);
  * - words that ask to have one of a kind, of which one is on the bill and another only in the
  *   store's list, fit both (`kindToHave`): the caller is asked which;
- * - a topic is about an item only when the words name it, or name none and point at one: the one
- *   that the call remembers, or the proposed one when it remembers none (`itemOfTopic`);
+ * - a topic is about the proposed item only when the words name it, or name no item and point at one
+ *   that can be it (`itemOfTopic`); when they name another for it, nothing is read back
+ *   (`namesOtherItem`);
+ * - an addition is refused as not on the bill when all that the words ask of its item can be asked
+ *   of a line alone (`asksOnlyOfALine`);
  * - words that only confirm or approve ask for nothing (`onlyConfirms`).
  * A counting unit alone names no item: "a bag" is no bag of rice, and may be a wish for a bag
  * (`unitWishes`).
  *
- * No answer is an addition without a proposal: the words alone never add an item that the call's own
- * question offered. Words that deny it or put it off are no addition whatever is proposed
+ * The words alone never add an item. Where they ask to have one item of the store that has no line
+ * on the bill (`itemToHave`), and the reply does not add it, they only choose the line that asks the
+ * caller to say it again. Words that deny an item or put it off are no addition whatever is proposed
  * (`holdsBack`), and words for more than one that give no number are never one unit (`saysSeveral`).
  */
 
@@ -99,6 +101,33 @@ export function wordsOfAddition(sentence: Sentence, target: ItemId): OwnWords {
   return mine.length > 0 && !mine.some((task) => task.asks) ? 'notARequest' : 'asks';
 }
 
+/**
+ * True when all that the words ask of `items` is what can be asked of a line on the bill alone: that
+ * it goes, or that it is checked ("remove the filter coffee", "check the price of the filter
+ * coffee"). Every part that asks something of those items, and names no other, does so and adds
+ * nothing. Such words speak against a proposed addition. `items` holds the proposed item for words
+ * of their own, and the items of the call's question for an answer to it, whose first words may fit
+ * them all ("remove coffee"). A part that names another item as well ("swap the tea for a filter
+ * coffee") says nothing here, and neither do words that ask nothing of the items by themselves ("the
+ * filter one"). Words for less of it are not among these: "an extra filter coffee, please" has one
+ * of them, and may be one too many or one more.
+ */
+export function asksOnlyOfALine(sentence: Sentence, items: readonly ItemId[]): boolean {
+  const own = sentence.parts.filter(
+    (part) =>
+      sentence.asking.has(part) &&
+      part.items.length > 0 &&
+      part.items.every((id) => items.includes(id)),
+  );
+  return (
+    own.length > 0 &&
+    own.every((part) => {
+      const { away, checks, adds } = cuesOf(part, sentence.nouns);
+      return (away || checks) && !adds;
+    })
+  );
+}
+
 const unique = (ids: readonly ItemId[]): readonly ItemId[] => [...new Set(ids)];
 
 /**
@@ -155,22 +184,34 @@ const askingOfItems = (sentence: Sentence, elsewhere: readonly ItemId[]): Senten
 
 /**
  * The one item that the words ask to have and name by a word of its name, when it has no line on the
- * bill: "add a filter coffee", "I want two more filter coffees". Null when they ask for something
- * else, name several items or one on the bill, or fit an item by its counting unit alone ("add a
- * bag"). Whether the store sells the item is for the caller of this to look up. `elsewhere` holds the
- * items of the other requests of the same reply.
+ * bill: "add a filter coffee", "I want two more filter coffees", and without a verb "a filter coffee,
+ * please". Null when they ask for something else, name several items or one on the bill, or fit an
+ * item by its counting unit alone ("add a bag"). Whether the store sells the item is for the caller
+ * of this to look up. `elsewhere` holds the items that are not meant: those of the other requests of
+ * the same reply, or every other item. This only chooses a line to say, and makes no request.
  */
 export function itemToHave(
   sentence: Sentence,
   shelf: Shelf,
   elsewhere: readonly ItemId[] = [],
 ): ItemId | null {
+  const { nouns } = sentence;
+  // Polite words without a verb wish for the item that they name.
+  const wishes = ({ kind, wished, items }: Part): boolean =>
+    kind === 'bare' && wished && items.length > 0;
+  const wishing = sentence.tasks.filter(
+    (task) =>
+      !task.asks &&
+      task.parts.some(wishes) &&
+      task.parts.filter(wishes).every((part) => wantsToHave(part, nouns)) &&
+      !task.items.every((id) => elsewhere.includes(id)),
+  );
   const asking = askingOfItems(sentence, elsewhere);
-  const ids = unique(asking.flatMap((task) => task.items));
+  const ids = unique([...asking, ...wishing].flatMap((task) => task.items));
   const [only] = ids;
   if (only === undefined || ids.length > 1 || shelf.isOnBill(only)) return null;
-  if (asking.some((task) => task.byUnit)) return null;
-  return asksToHave(sentence, ids) ? only : null;
+  if ([...asking, ...wishing].some((task) => task.byUnit)) return null;
+  return asking.length === 0 || asksToHave(sentence, ids) ? only : null;
 }
 
 /** Words that ask for more of what is there: "one more coffee", "another packet". */
@@ -231,16 +272,27 @@ const numbersSaid = ({ parts, nouns }: WordsAboutItem): readonly number[] =>
     .filter(({ article, negated }) => !article && !negated)
     .map(({ value }) => value);
 
-/** Words for more than one that say no number: "a couple of", "a few", "several". */
-const SEVERAL: ReadonlySet<string> = new Set(['couple', 'few', 'several']);
+/**
+ * Words for more than one that say no number: "a couple of", "a few", "several", "lots of", "a bunch
+ * of", "a handful of".
+ */
+const SEVERAL: ReadonlySet<string> = new Set([
+  'couple',
+  'few',
+  'several',
+  'lots',
+  'bunch',
+  'handful',
+]);
 /** Words that say how often, and so more than one without a number: "twice", "double". */
 const SO_OFTEN: ReadonlySet<string> = new Set(['twice', 'thrice', 'double', 'doubled']);
 
 /**
  * True when the words about an item speak of more than one of it and give no number: "a couple of",
- * "a few", "several", "twice", "double". No count follows from such words, and one unit least of all.
- * "Some" is not among them: "add some filter coffee" stays one unit. "A few minutes" and the like
- * count no goods (`hasIndefiniteAmount`), and a word of an item's own name is that name.
+ * "a few", "several", "lots of", "a bunch of", "a handful of", "twice", "double". No count follows
+ * from such words, and one unit least of all. "Some" is not among them: "add some filter coffee"
+ * stays one unit. "A few minutes" and the like count no goods (`hasIndefiniteAmount`), and a word of
+ * an item's own name is that name.
  */
 export function saysSeveral({ parts, nouns }: WordsAboutItem): boolean {
   return parts.some(({ words }) =>
@@ -266,20 +318,6 @@ const saysNone = ({ parts, nouns }: WordsAboutItem): boolean =>
       (kind === 'request' || kind === 'bare') &&
       namesNone(words.filter((word) => !nouns.has(stem(word)))),
   );
-
-/**
- * The count of an addition when the reply gives none, as the words about its item say it: the one
- * number they say, and one unit when they say none ("add a filter coffee"). Null when they say
- * several numbers, none of the item at all, or more than one without a number (`saysSeveral`): the
- * words do not settle it. What this gives is still checked as a proposed count is
- * (`countOfAddition`).
- */
-export function countSaid(words: WordsAboutItem): number | null {
-  if (saysSeveral(words) || saysNone(words)) return null;
-  const said = [...new Set(numbersSaid(words))];
-  if (said.length > 1) return null;
-  return said[0] ?? MIN_ADD_QUANTITY;
-}
 
 /** The check of the words reads no reference: it is about the number alone. */
 const ANY_ITEM = 'item';
@@ -391,38 +429,53 @@ const POINTING_AT_IT: ReadonlySet<string> = new Set([
   'them',
 ]);
 
+/** The items that the words name by a word of their name. */
+const itemsNamed = (sentence: Sentence, shelf: Shelf): readonly ItemId[] =>
+  unique(
+    sentence.parts.flatMap((part) =>
+      part.items.filter((id) => namesByName(shelf, part.naming, id)),
+    ),
+  );
+
 /**
- * The item that a proposed topic is about, as far as the caller's words bear it out:
- * - the item of the proposal, when the words name it by a word of its name;
- * - when they name other items and not that one, the one they name, if it is one alone; "is the tea
- *   strong, ask him" is never a question about the rice;
- * - when they name no item and point at one ("ask him about it", "this is torn"), what the call has
- *   for that (`remembered`): the item of the proposal when the call remembers that one item, and
- *   also when nothing was said before that the words could mean, where the readback names it;
- * - in every other case no item: words that name none and point at none, and a proposal about
- *   another item than the one the call remembers.
- * `elsewhere` holds the items of the other requests of the same reply, which the words name for
- * those.
+ * True when the words name an item for a topic and the item of the proposal is not among those they
+ * name: "is the tea strong, ask him", proposed as a question about the rice. Neither item is read
+ * back then. A proposal without an item speaks against none, and neither do the items of the other
+ * requests of the same reply (`elsewhere`), which the words name for those.
+ */
+export function namesOtherItem(
+  sentence: Sentence,
+  shelf: Shelf,
+  proposed: ItemId | null,
+  elsewhere: readonly ItemId[] = [],
+): boolean {
+  const named = itemsNamed(sentence, shelf);
+  if (proposed === null || named.includes(proposed)) return false;
+  return named.some((id) => !elsewhere.includes(id));
+}
+
+/**
+ * The item that a proposed topic is about: the item of the proposal, as far as the caller's words
+ * bear it out, and never another one:
+ * - when the words name it by a word of its name, also when another request of the same reply is
+ *   about that item too ("remove the bread and ask the cashier about the bread");
+ * - when they name no item at all and point at one ("ask him about it", "this is torn"), by what
+ *   the call has for that (`remembered`): when the call remembers that one item, and also when
+ *   nothing was said before that the words could mean, where the readback names it;
+ * - in every other case no item: a proposal without one, words that name none and point at none,
+ *   words that name any other item, where "it" may be that one ("remove the bread and ask the
+ *   cashier about it"), and a proposal about another item than the one the call remembers.
  */
 export function itemOfTopic(
   sentence: Sentence,
   shelf: Shelf,
   proposed: ItemId | null,
   remembered: Reference,
-  elsewhere: readonly ItemId[] = [],
 ): ItemId | null {
-  const named = unique(
-    sentence.parts.flatMap((part) =>
-      part.items.filter((id) => namesByName(shelf, part.naming, id)),
-    ),
-  );
-  if (proposed !== null && named.includes(proposed)) return proposed;
-  if (named.length > 0) {
-    const own = named.filter((id) => !elsewhere.includes(id));
-    const [only] = own;
-    return own.length === 1 && only !== undefined ? only : null;
-  }
   if (proposed === null) return null;
+  const named = itemsNamed(sentence, shelf);
+  if (named.includes(proposed)) return proposed;
+  if (named.length > 0) return null;
   switch (remembered.kind) {
     case 'item':
       return remembered.id === proposed && pointsBack(sentence.parts) ? proposed : null;

@@ -2,7 +2,7 @@ import { REQUEST_TOPICS, type Intent, type IntentRequest } from '@hear-my-cart/c
 import { STANDARD_VARIANT } from '@hear-my-cart/domain/catalog';
 import { describe, expect, it } from 'vitest';
 
-import type { IntentContext } from '../../../ai/types.js';
+import { defaultFakeIntent, type IntentContext } from '../../../ai/index.js';
 import type { Resolution } from '../types.js';
 import {
   CLARIFY,
@@ -16,10 +16,11 @@ import {
 
 /*
  * What the caller's own words decide about a request that changes no line (docs/FEATURES.md, F04 and
- * F05; docs/TEST_PLAN.md, T04 and T06): which item of the store is to be added and how many, whatever
- * form the reply has; which item a topic is about; and what is named as still to be asked. Each test
- * scripts the reply, which is the worst case, and whatever comes out is a request to read back, never
- * one that is sent.
+ * F05; docs/TEST_PLAN.md, T04 and T06). They can refuse a proposal or lead to a question, and never
+ * make another request of it: an item of the store is added only when the reply holds that addition,
+ * and a topic is about the item that the reply proposes or about none. Also what is named as still to
+ * be asked. Each test scripts the reply, which is the worst case, and whatever comes out is a request
+ * to read back, never one that is sent.
  *
  * The sample bill has instant coffee twice, rice, bread and tea. Filter coffee is in the store's list
  * and not on the bill. Rice comes in a bag, both coffees in a packet.
@@ -122,8 +123,8 @@ function says(h: Harness, words: string, answer: Answer | undefined): Promise<Re
 const leftOf = (resolution: Resolution): unknown =>
   'beside' in resolution ? (resolution.beside?.left ?? []) : [];
 
-describe('[T04] an item of the store that the words ask to have, whatever form the reply has', () => {
-  it.each([
+describe('[T04] an item of the store that the words ask to have is added only as the reply proposes it', () => {
+  const ASKED_FOR = [
     ['lacks its item', 'Add a filter coffee.', lacking('item'), 1],
     ['is a quantity of one for it', 'Add a filter coffee.', settingTo('Filter', 1), 1],
     ['is a change by one of it', 'Add a filter coffee.', changingBy('Filter', 1), 1],
@@ -136,10 +137,20 @@ describe('[T04] an item of the store that the words ask to have, whatever form t
       2,
     ],
     ['lacks its item', 'Please add three packets of filter coffee.', lacking('item'), 3],
-  ] as const)(
-    '[T04] a reply that %s: "%s" is the addition of it, and nothing else is named',
-    async (_what, words, answer, quantity) => {
+  ] as const;
+
+  it.each(ASKED_FOR)(
+    '[T04] a reply that %s: "%s" is asked for again, nothing is read back and nothing else is named',
+    async (_what, words, answer) => {
       const h = harness({ answer });
+      expect(await h.say(words)).toEqual(UNUSABLE);
+    },
+  );
+
+  it.each([...new Map(ASKED_FOR.map(([, words, , quantity]) => [words, quantity]))])(
+    '[T04] "%s" with a reply that proposes the addition is the addition of %i, and nothing else is named',
+    async (words, quantity) => {
+      const h = harness({ answer: adding('Filter', quantity) });
       expect(await h.say(words)).toEqual(addition(quantity));
     },
   );
@@ -296,7 +307,6 @@ describe('[T04] the answer to the question which item of the store is to be adde
     ['makes no sense of it', plainly({ kind: 'nonsense' })],
     ['is a topic for the cashier', topic('itemNotInStore')],
     ['is several requests, none of them an addition', several(lacking('item'), removing('Tea'))],
-    ['is what the built-in rules make of the words', undefined],
   ] as const)(
     '[T06] words that name one of the items offered are no addition by themselves, when the reply %s',
     async (_what, answer) => {
@@ -306,6 +316,29 @@ describe('[T04] the answer to the question which item of the store is to be adde
         expect(resolution, words).not.toMatchObject({ asked: { kind: 'addition' } });
         expect(resolution.kind, words).not.toBe('change');
       }
+    },
+  );
+
+  it.each([
+    ['Add a coffee.', 'The filter one.', 1],
+    ['Add a coffee.', 'Filter coffee.', 1],
+    ['Add a coffee.', 'The filter coffee, please.', 1],
+    ['Add a coffee.', 'Two of the filter one.', 2],
+    ['Add three coffees.', 'The filter one.', 3],
+  ] as const)(
+    '[T04] [T06] after "%s" the built-in rules propose the addition for "%s": it is read back with the item and the number of that proposal, %i',
+    async (task, words, quantity) => {
+      const h = await askedWhich(task);
+      let proposed: Intent | undefined;
+      let filter: string | undefined;
+      const resolution = await says(h, words, (context) => {
+        filter = anyRef(context, 'Filter');
+        proposed = defaultFakeIntent(context);
+        return proposed;
+      });
+      expect(filter).toBeDefined();
+      expect(proposed).toEqual({ kind: 'addDraft', ref: filter, quantity });
+      expect(resolution).toEqual(addition(quantity));
     },
   );
 
@@ -493,15 +526,25 @@ describe('[T04] words that only confirm or approve are no request for the cashie
   });
 });
 
-describe('[T04] the item of a topic is one that the words name', () => {
-  it.each([
+describe('[T04] the item of a topic is the one that the reply proposes, or none', () => {
+  const NAMING = [
     ['Is the tea strong, ask him.', 'itemQuestion', 'TEA', 'Rice'],
     ['I have a question for the cashier about the tea.', 'itemQuestion', 'TEA', 'Bread'],
     ['The bread packet is open.', 'itemReplacement', 'BRD', 'Rice'],
-  ] as const)(
-    '[T04] "%s" is about the item it names, when the reply refers to another',
-    async (words, name, sku, proposed) => {
+  ] as const;
+
+  it.each(NAMING)(
+    '[T04] "%s" is asked for again, and nothing is read back, when the reply refers to another item than the one it names',
+    async (words, name, _sku, proposed) => {
       const h = harness({ answer: topic(name, proposed) });
+      expect(await h.say(words)).toEqual(UNUSABLE);
+    },
+  );
+
+  it.each(NAMING)(
+    '[T04] "%s" is about the item it names, when the reply refers to that one',
+    async (words, name, sku) => {
+      const h = harness({ answer: topic(name, sku === 'TEA' ? 'Tea' : 'Bread') });
       expect(await h.say(words)).toEqual(topicOf(name, h.lineOf(sku)));
     },
   );
@@ -547,15 +590,13 @@ describe('[T04] the item of a topic is one that the words name', () => {
     );
   });
 
-  it('[T04] two items named: the topic is about the one of the reply, when it is one of them', async () => {
+  it('[T04] two items named: the topic is about the one of the reply when it is one of them, and the words are asked for again when it is neither', async () => {
     const h = harness({ answer: topic('itemQuestion', 'Tea') });
     expect(await h.say('Ask the cashier about the tea and the rice.')).toEqual(
       topicOf('itemQuestion', h.lineOf('TEA')),
     );
     const neither = harness({ answer: topic('itemQuestion', 'Bread') });
-    expect(await neither.say('Ask the cashier about the tea and the rice.')).toEqual(
-      topicOf('itemQuestion'),
-    );
+    expect(await neither.say('Ask the cashier about the tea and the rice.')).toEqual(UNUSABLE);
   });
 });
 
@@ -681,14 +722,14 @@ describe('[T04] what is named as still to be asked', () => {
     ]);
   });
 
-  it('[T04] a topic that is left is about an item only when the words name it', async () => {
+  it('[T04] a topic that is left is about the item of the reply when the words name it, and otherwise about none', async () => {
     const named = harness({ answer: several(removing('Bread'), topic('itemQuestion', 'Tea')) });
     expect(leftOf(await named.say('Remove the bread and ask the cashier about the tea.'))).toEqual([
       { what: 'cashier', item: named.item('TEA'), topic: 'itemQuestion' },
     ]);
     const other = harness({ answer: several(removing('Bread'), topic('itemQuestion', 'Rice')) });
     expect(leftOf(await other.say('Remove the bread and ask the cashier about the tea.'))).toEqual([
-      { what: 'cashier', item: other.item('TEA'), topic: 'itemQuestion' },
+      { what: 'cashier', item: null, topic: 'itemQuestion' },
     ]);
   });
 
