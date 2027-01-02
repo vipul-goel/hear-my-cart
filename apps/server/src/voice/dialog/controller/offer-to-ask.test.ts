@@ -260,6 +260,164 @@ describe('[F04][T06] the item of the offer is the one of the model’s reply tha
   });
 });
 
+describe('[F02][F04] a plain question that the model takes for a request to ask the cashier', () => {
+  /** What the model replies: such a topic for each of these items, null for one without an item. */
+  type Topics = readonly (string | null)[];
+  interface Scripted {
+    readonly h: ConversationHarness;
+    /** The caller says this, and the model replies so. */
+    readonly says: (words: string, topics: Topics) => Promise<string[]>;
+  }
+
+  /** A call that resolves the words itself, with the instant coffee spoken of before. */
+  async function scripted(): Promise<Scripted> {
+    let topics: Topics = [];
+    const h = await staffedCall({
+      parts: (real, deps) => ({
+        ...real,
+        resolver: createResolver({
+          ...deps,
+          intents: {
+            provider: 'fake',
+            propose: ({ candidates }) => {
+              const refOf = (label: string): string => {
+                const found = candidates.find((candidate) => candidate.label.startsWith(label));
+                if (found === undefined) throw new Error('expected that item');
+                return found.ref;
+              };
+              const requests = topics.map((label) => ({
+                kind: 'topicDraft' as const,
+                topic: 'itemQuestion' as const,
+                ...(label === null ? {} : { ref: refOf(label) }),
+              }));
+              const [only, ...more] = requests;
+              if (only === undefined) {
+                const ref = refOf('Instant');
+                return Promise.resolve({
+                  ok: true,
+                  intent: { kind: 'query', field: 'linePrice', ref },
+                });
+              }
+              return Promise.resolve({
+                ok: true,
+                intent: more.length === 0 ? only : { kind: 'several', requests, questions: [] },
+              });
+            },
+          },
+        }),
+      }),
+    });
+    calls.push(h);
+    expect((await sayWords(h, 'How much is the coffee?')).join(' ')).toMatch(/instant coffee/iu);
+    return {
+      h,
+      says: (words, next) => {
+        topics = next;
+        return sayWords(h, words);
+      },
+    };
+  }
+
+  const COFFEE_QUANTITY = 'Instant coffee. Two packets are on the register.';
+
+  it.each([
+    ['Why two?', 'Instant', COFFEE_QUANTITY],
+    ['Why are there two coffees?', 'Instant', COFFEE_QUANTITY],
+    ['Why are there two coffees?', 'Tea', 'Do you mean instant coffee?'],
+    ['Why two?', 'Tea', 'Which item do you mean?'],
+    ['Why two?', null, 'Which item do you mean?'],
+  ] as const)(
+    '[F04][T04] "%s" (%s): "%s", nothing waits and nothing is drafted',
+    async (words, label, answer) => {
+      const { h, says: saysWith } = await scripted();
+      expect(await saysWith(words, [label])).toEqual([answer]);
+      nothingWaits(h);
+      expect(facadeCalls(h, 'draft.createTopic')).toBe(0);
+
+      // A 1 after it answers nothing, and nothing lapses.
+      await pressKey(h, '1');
+      expect(await saidWithin(h, 2 * OFFER_LAPSE_MS)).not.toContain(LAPSED);
+      expect(sentRequests(h)).toBe(0);
+      expect(requestSteps(h)).toEqual([]);
+    },
+  );
+
+  /** A question that the data cannot answer: the one message with the offer, heard to its end. */
+  const OFFERED = [
+    ['Is the tea strong?', 'Tea', OFFER_ABOUT_TEA],
+    ['Can you tell me if the tea is strong?', 'Tea', OFFER_ABOUT_TEA],
+    ['Is the tea strong?', 'Instant', OFFER],
+    ['When does the saffron expire?', null, OFFER],
+  ] as const;
+
+  it.each(OFFERED)(
+    '[F04][T06] "%s" (%s) gets "%s", which a yes sends, once',
+    async (words, label, offer) => {
+      const { h, says: saysWith } = await scripted();
+      expect(await saysWith(words, [label])).toEqual([offer]);
+      expect(sentRequests(h)).toBe(0);
+      await hearToTheEnd(h);
+      await h.utter('Yes.');
+      await h.settle();
+      const [request, ...more] = h.fakes.requests.sent();
+      expect(more).toEqual([]);
+      expect(request).toMatchObject({ kind: 'topic', topic: 'itemQuestion' });
+      const lineId = request !== undefined && 'lineId' in request ? request.lineId : undefined;
+      expect(lineId).toBe(offer === OFFER_ABOUT_TEA ? lineOf(h, TEA).lineId : undefined);
+    },
+  );
+
+  it.each(OFFERED)(
+    '[F04][T06] "%s" (%s) gets "%s", which a no cancels',
+    async (words, label, offer) => {
+      const { h, says: saysWith } = await scripted();
+      expect(await saysWith(words, [label])).toEqual([offer]);
+      await hearToTheEnd(h);
+      await h.utter('No.');
+      await h.settle();
+      expect(h.fresh().join(' ')).toMatch(/nothing was sent/iu);
+      nothingWaits(h);
+      expect(await saidWithin(h, 2 * OFFER_LAPSE_MS)).toEqual([]);
+      expect(sentRequests(h)).toBe(0);
+      expect(requestSteps(h)).toEqual([]);
+    },
+  );
+
+  it.each(OFFERED)(
+    '[F04][T06] "%s" (%s) gets "%s", which lapses after ten seconds of silence',
+    async (words, label, offer) => {
+      const { h, says: saysWith } = await scripted();
+      expect(await saysWith(words, [label])).toEqual([offer]);
+      await hearToTheEnd(h);
+      expect((await saidWithin(h, OFFER_LAPSE_MS)).at(-1)).toBe(LAPSED);
+      nothingWaits(h);
+      await pressKey(h, '1');
+      expect(sentRequests(h)).toBe(0);
+      expect(requestSteps(h)).toEqual([]);
+    },
+  );
+
+  it('[F04][T04] two plain questions in one sentence are answered in the order asked, with no offer', async () => {
+    const { h, says: saysWith } = await scripted();
+    const said = await saysWith('Is the tea strong, and why two coffees?', ['Instant', 'Tea']);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(new RegExp(`^${NO_DATA}.*two packets`, 'iu'));
+    expect(said[0]).not.toMatch(/Ask the cashier/u);
+    nothingWaits(h);
+    expect(facadeCalls(h, 'draft.createTopic')).toBe(0);
+  });
+
+  it('[F04][T06] words that ask to have somebody asked are still read back as a request, which waits as every request', async () => {
+    const { h, says: saysWith } = await scripted();
+    const asked = `Ask the cashier about the tea? ${TO_SEND}`;
+    expect(await saysWith('Can you ask if the tea is strong?', ['Tea'])).toEqual([asked]);
+    await hearToTheEnd(h);
+    expect(await saidWithin(h, OFFER_LAPSE_MS + 2_000)).not.toContain(LAPSED);
+    expect(pendingOf(h).subject.kind).toBe('draft');
+    expect(sentRequests(h)).toBe(0);
+  });
+});
+
 describe('[F02][T06] the offer waits ten seconds of silence, and no longer', () => {
   it('[T06] at 9.9 seconds it still waits; at 10 it is dropped with "All right, nothing was sent.", and the request facade is never asked', async () => {
     const c = await call();

@@ -477,7 +477,7 @@ function hundredsAt({ tokens, words }: Part, start: number): number {
 }
 
 /** From this number on, what something should be is as likely its price in rupees as its number. */
-const MAY_BE_RUPEES = 20;
+export const MAY_BE_RUPEES = 20;
 /** Words that end in what something is to be: "the tea should be", "it has to be about". */
 const TO_BE = /\bbe(?: (?:at|about|around|only|just|exactly|nearly|almost|like|maybe))*$/u;
 /** True for "the tea should be sixty", with no word of what the number counts. */

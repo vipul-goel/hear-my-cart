@@ -53,10 +53,17 @@ import {
   placesOfTopic,
   refusesTopic,
   saysSeveral,
+  meansMoreThanOne,
   unitWishes,
   wordsOfAddition,
 } from './cashier.js';
 import { billOf, itemIdOf, spokenItems, type Bill, type ItemId } from './items.js';
+import {
+  inItsPlace,
+  itemOfQuestion,
+  plainQuestions,
+  type PlainQuestion,
+} from './plain-question.js';
 import {
   itemsOfOne,
   lineFactOf,
@@ -95,6 +102,7 @@ import {
   type Reference,
   type Ticket,
 } from './refs.js';
+import { isNumber, set } from './sentence-words.js';
 import { clarifyText } from './spoken.js';
 import {
   aboutItem,
@@ -487,23 +495,30 @@ function oneQuestion(turn: Turn, question: AskedQuestion): Outcome {
   if (asked.kind === 'which' && question.ask !== 'noData') {
     return askWhich(turn, asked.items, readsAsChange(turn));
   }
-  const found = asked.kind === 'which' ? { kind: 'items' as const, ids: [] } : asked;
-  const [only] = found.ids;
-  const line = found.ids.length === 1 && only !== undefined ? turn.bill.lines.get(only) : undefined;
-  const field = lineFactOf(question.ask);
-  if (line !== undefined && field !== null) {
-    const asked: Question = { field, lineId: line.lineId };
-    return ending(turn, { kind: 'query', question: asked }, found.ids);
-  }
+  const found = asked.kind === 'which' ? [] : asked.ids;
   const ids =
     question.ask === 'noData'
       ? itemWithoutData(turn, question, asked.kind === 'which' ? asked.items : [])
-      : found.ids;
-  return ending(
-    turn,
-    { kind: 'questions', questions: [openQuestion(question, ids, turn.bill)], more: false },
-    found.ids,
-  );
+      : found;
+  return answering(turn, question, ids, found);
+}
+
+/** The answer to one question about these items. `spokenOf` are those that the call then remembers. */
+function answering(
+  turn: Turn,
+  question: AskedQuestion,
+  ids: readonly ItemId[],
+  spokenOf: readonly ItemId[],
+): Outcome {
+  const [only] = ids;
+  const line = ids.length === 1 && only !== undefined ? turn.bill.lines.get(only) : undefined;
+  const field = lineFactOf(question.ask);
+  if (line !== undefined && field !== null) {
+    const asked: Question = { field, lineId: line.lineId };
+    return ending(turn, { kind: 'query', question: asked }, spokenOf);
+  }
+  const questions = [openQuestion(question, ids, turn.bill)];
+  return ending(turn, { kind: 'questions', questions, more: false }, spokenOf);
 }
 
 /** Several questions of one sentence: the first three, in the order asked. */
@@ -552,6 +567,94 @@ function aboutOneItem(turn: Turn, question: AskedQuestion): AskedQuestion {
   if (ask === 'line' && of === 'all') return question;
   const only = onlyItemNamed(turn);
   return only === null ? question : { ask: one, of: 'named', ids: [only], number: 0 };
+}
+
+/** The questions of a reply that holds nothing else. */
+function onlyQuestions(turn: Turn, asked: readonly AskedQuestion[]): Outcome {
+  const [only, ...more] = asked;
+  return only !== undefined && more.length === 0
+    ? oneQuestion(turn, aboutOneItem(turn, only))
+    : severalQuestions(turn, asked);
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Questions that the reply proposes as a request for the cashier
+ * ------------------------------------------------------------------------------------------ */
+
+/** True for a proposal to ask the cashier a question about an item. */
+const isItemQuestion = (
+  one: IntentRequest,
+): one is Extract<IntentRequest, { kind: 'topicDraft' }> =>
+  one.kind === 'topicDraft' && one.topic === 'itemQuestion';
+
+/** The questions that ask how many there are. */
+const COUNTING: ReadonlySet<AskedQuestion['ask']> = new Set([
+  'quantity',
+  'unitCount',
+  'itemCount',
+  'mostUnits',
+]);
+
+/**
+ * How many there are of the item that the reply proposes, as a question that stands alone. No number
+ * is told when the words fit another item, or when neither they nor the memory bear out the proposed
+ * one (`itemOfQuestion`): it would be about an item that the reply did not give, or a guess. The
+ * caller is then asked which item, of those that the words name.
+ */
+function howManyOf(turn: Turn, question: PlainQuestion): Outcome {
+  const { onBill, offBill } = mentionsMeant(turn);
+  const fits = onBill.length > 0 ? onBill : offBill;
+  const id = itemOfQuestion(turn.sentence, turn.shelf, question, rememberedBy(turn));
+  if (id === null || fits.some((other) => other !== id)) return askWhich(turn, fits, false);
+  return answering(turn, { ask: 'quantity', of: 'named', ids: [id], number: 0 }, [id], [id]);
+}
+
+/**
+ * The topics "a question about an item" of a reply, read as the questions that the words ask: words
+ * that are only a question ask the call, and nobody asked for the cashier (`plainQuestions`). They are
+ * answered like any question of the reply, each in its place, and what else the reply holds is taken
+ * up as if the topics had not been in it. Null when they stay topics: the words hold more than a
+ * question, want somebody asked, were not all heard, or decline a question of the call.
+ */
+function asQuestions(
+  turn: Turn,
+  intent: Intent,
+  itemOf: (ref: IntentRef | undefined) => ItemId | null,
+): Outcome | null {
+  if (intent.kind !== 'several' && intent.kind !== 'topicDraft') return null;
+  const requests: readonly IntentRequest[] = intent.kind === 'several' ? intent.requests : [intent];
+  const topics = requests.filter(isItemQuestion);
+  if (topics.length === 0 || turn.heard !== 'all' || declinesQuestion(turn)) return null;
+  const others = requests.filter((one) => !isItemQuestion(one));
+  const beside = intent.kind === 'several' ? askedQuestions(intent.questions, itemOf) : [];
+  const plain = plainQuestions(
+    turn.sentence,
+    turn.shelf,
+    topics.map(({ ref }) => itemOf(ref)),
+    {
+      requests: others.map((one) => ('ref' in one ? itemOf(one.ref) : null)),
+      questions: beside.length,
+      askedAbout: beside.flatMap(({ ids }) => ids),
+      counts: beside.some(({ ask }) => COUNTING.has(ask)),
+    },
+  );
+  if (plain === null) return null;
+
+  const [first, ...more] = plain;
+  if (first !== undefined && others.length + beside.length + more.length === 0) {
+    const { ask, proposed } = first;
+    const ids = proposed === null ? [] : [proposed];
+    return ask === 'quantity'
+      ? howManyOf(turn, first)
+      : oneQuestion(turn, { ask, of: 'named', ids, number: 0 });
+  }
+  const asked = plain.reduce<readonly AskedQuestion[]>((all, one) => {
+    const id = itemOfQuestion(turn.sentence, turn.shelf, one, rememberedBy(turn));
+    const about = id === null ? { ids: [], unclear: true as const } : { ids: [id] };
+    const question: AskedQuestion = { ask: one.ask, of: 'named', number: 0, ...about };
+    return inItsPlace(turn.sentence, all, question, one.part, beside.length + plain.length);
+  }, beside);
+  return others.length === 0 ? onlyQuestions(turn, asked) : several(turn, others, asked, itemOf);
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -1252,10 +1355,17 @@ function wishesLeft(
     .map(({ topic, place }) => ({ place, left: leftRequest(turn.bill, 'cashier', [], topic) }));
 }
 
+/** Beside a number, the only words of a part with no verb that just says which items are meant. */
+const WHICH_ARE_MEANT = set('of', 'the', 'them', 'these', 'those', 'both', 'all', 'each', 'every');
+
 /**
  * The requests of a sentence after the first, in the order said: those of the reply, and those that
  * only the words hold. A request of the reply that names no item is told of by the words when they
- * hold one that the reply does not name; what neither says stays open.
+ * hold one that the reply does not name; what neither says stays open. The items that "Which ... do
+ * you mean?" offers are asked about already: a request of the same kind about one of them is part of
+ * that question ("remove coffee", as a removal of each coffee), unless words of its own ask for it or
+ * the words mean more than one of them ("remove both coffees"). Words with no verb that only say
+ * which are meant go with the request: "remove the coffee, both of them".
  */
 function leftOf(
   turn: Turn,
@@ -1273,7 +1383,22 @@ function leftOf(
       ? besideTopic(turn, outcome, first, targetOf(first), mentioned)
       : missedRequests(turn, outcome, first, target, mentioned, topics)),
   ];
-  const { tasks } = turn.sentence;
+  const { tasks, parts, asking, nouns } = turn.sentence;
+  const offered = itemsOffered(outcome.resolution);
+  // "Remove the coffee, both of them": the second part asks for nothing by itself.
+  const saysWhich = parts.filter(
+    ({ kind, words }) =>
+      kind === 'bare' && words.every((word) => WHICH_ARE_MEANT.has(word) || isNumber(word)),
+  );
+  const askedAbout = (id: ItemId): boolean =>
+    offered.includes(id) &&
+    !parts.some(
+      (part) =>
+        (asking.has(part) && part.items.length === 1 && part.items[0] === id) ||
+        ((asking.has(part) || saysWhich.includes(part)) &&
+          (part.items.length === 0 || part.items.includes(id)) &&
+          meansMoreThanOne(part, nouns)),
+    );
   const placeOf = (ids: readonly ItemId[]): number =>
     tasks.findIndex(({ items }) => items.some((id) => ids.includes(id)));
   const placed: PlacedRequest[] = [];
@@ -1303,7 +1428,10 @@ function leftOf(
       const [said] = at < 0 ? [] : missed.splice(at, 1);
       if (said === undefined) place(what, []);
       else placeSaid(said, what ?? said.what);
-    } else if (!(id === target && what === whatOf(first)) && !onlySpeaksOf(turn, id)) {
+    } else if (
+      !((id === target || askedAbout(id)) && what === whatOf(first)) &&
+      !onlySpeaksOf(turn, id)
+    ) {
       place(what, [id]);
     }
   }
@@ -1337,11 +1465,12 @@ function inOrderSaid(
  */
 function several(
   turn: Turn,
-  intent: Extract<Intent, { kind: 'several' }>,
+  requests: readonly IntentRequest[],
+  asked: readonly AskedQuestion[],
   itemOf: (ref: IntentRef | undefined) => ItemId | null,
 ): Outcome {
   const targetOf = (one: IntentRequest): ItemId | null => ('ref' in one ? itemOf(one.ref) : null);
-  const [first, ...rest] = inOrderSaid(turn, intent.requests, targetOf);
+  const [first, ...rest] = inOrderSaid(turn, requests, targetOf);
   if (first === undefined) return recovering(turn, UNUSABLE_REPLY);
   const target = targetOf(first);
   const named = rest.map(targetOf).filter((id) => id !== null);
@@ -1352,7 +1481,6 @@ function several(
   const answers = onlyAnswers(turn);
   if (answers && !turn.sentence.parts.some(({ kind }) => kind === 'question')) return outcome;
 
-  const asked = askedQuestions(intent.questions, itemOf);
   const requested = target === null ? others : [target, ...others];
   const { questions, more } = questionsAmong(asked, requested, questionWords(turn));
   const askedOf = asked.flatMap(({ ids }) => ids);
@@ -1725,6 +1853,8 @@ function byReply(
   if (turn.mentions.offBill.length > 0 && endsOffBill(intent)) {
     return refusing(turn, 'notOnBill', turn.mentions.offBill);
   }
+  const questions = asQuestions(turn, intent, itemOf);
+  if (questions !== null) return questions;
 
   switch (intent.kind) {
     case 'help':
@@ -1756,15 +1886,10 @@ function byReply(
     case 'addDraft':
     case 'topicDraft':
       return oneRequest(turn, intent, target);
-    case 'questions': {
-      const asked = askedQuestions(intent.questions, itemOf);
-      const [only] = asked;
-      return asked.length === 1 && only !== undefined
-        ? oneQuestion(turn, aboutOneItem(turn, only))
-        : severalQuestions(turn, asked);
-    }
+    case 'questions':
+      return onlyQuestions(turn, askedQuestions(intent.questions, itemOf));
     case 'several':
-      return several(turn, intent, itemOf);
+      return several(turn, intent.requests, askedQuestions(intent.questions, itemOf), itemOf);
   }
 }
 

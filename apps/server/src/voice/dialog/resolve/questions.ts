@@ -21,6 +21,8 @@ export interface AskedQuestion {
   readonly of: OpenQuestion['of'];
   readonly ids: readonly ItemId[];
   readonly number: number;
+  /** The words do not bear out the item of the reply: no other one is looked for among them. */
+  readonly unclear?: true;
 }
 
 /** What the items of a question are found with. */
@@ -231,7 +233,9 @@ export function questionsAmong(
   const claimed = new Set<ItemId>([...asked.flatMap(({ ids }) => ids), ...requested]);
   const about: ItemId[] = [];
   const questions = asked.slice(0, MAX_QUESTIONS).map((question) => {
-    const ids = needsItems(question) ? itemsAmong(question.ids, claimed, words) : [];
+    const found = (): readonly ItemId[] | null =>
+      question.unclear === true ? null : itemsAmong(question.ids, claimed, words);
+    const ids = needsItems(question) ? found() : [];
     for (const id of ids ?? []) {
       claimed.add(id);
       if (!about.includes(id)) about.push(id);

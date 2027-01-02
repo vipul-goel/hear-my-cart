@@ -285,7 +285,7 @@ const SEVERAL: ReadonlySet<string> = new Set([
   'handful',
 ]);
 /** Words that say how often, and so more than one without a number: "twice", "double". */
-const SO_OFTEN: ReadonlySet<string> = new Set(['twice', 'thrice', 'double', 'doubled']);
+export const SO_OFTEN: ReadonlySet<string> = new Set(['twice', 'thrice', 'double', 'doubled']);
 
 /**
  * True when the words about an item speak of more than one of it and give no number: "a couple of",
@@ -302,6 +302,30 @@ export function saysSeveral({ parts, nouns }: WordsAboutItem): boolean {
       return SEVERAL.has(word) && hasIndefiniteAmount(readWords(`${word} ${words[at + 1] ?? ''}`));
     }),
   );
+}
+
+/** Words that mean every item they go with: "both coffees", "all the coffee". */
+const EACH_OF_THEM: ReadonlySet<string> = new Set(['both', 'all', 'each', 'every']);
+
+/** "The two of them" says as much as "both of them". */
+const THE_TWO = /\b(?:the|these|those) (?:two|2)\b/u;
+
+/**
+ * True when words that fit several items mean more than one of them: by such a word, or by "the two"
+ * or the plural of a word that names them, unless they count one: "the coffees" and "the two of
+ * them", and not "one of the coffees" or "one of the two".
+ */
+export function meansMoreThanOne(part: Part, nouns: ReadonlySet<string>): boolean {
+  if (part.words.some((word) => EACH_OF_THEM.has(word))) return true;
+  const plural = part.words.some(
+    (word) => !word.endsWith("'s") && stem(word) !== word && part.naming.has(stem(word)),
+  );
+  const { amounts } = cuesOf(part, nouns);
+  // The two must be a number of items, and no size: "the two kilo rice".
+  const theTwo =
+    THE_TWO.test(part.words.join(' ')) &&
+    amounts.some(({ describes, value }) => describes && value === 2);
+  return (plural || theTwo) && !amounts.some(({ article, value }) => !article && value === 1);
 }
 
 /** True when one of these words says that none is wanted: "none", "zero". */
@@ -430,7 +454,7 @@ const POINTING_AT_IT: ReadonlySet<string> = new Set([
 ]);
 
 /** The items that the words name by a word of their name. */
-const itemsNamed = (sentence: Sentence, shelf: Shelf): readonly ItemId[] =>
+export const itemsNamed = (sentence: Sentence, shelf: Shelf): readonly ItemId[] =>
   unique(
     sentence.parts.flatMap((part) =>
       part.items.filter((id) => namesByName(shelf, part.naming, id)),
