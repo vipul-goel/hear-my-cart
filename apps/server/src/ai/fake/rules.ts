@@ -7,6 +7,7 @@ import {
   type ReplyRequest,
 } from '../live/reply.js';
 import type { IntentContext } from '../types.js';
+import { additionCompleted } from './answers.js';
 import {
   asksToBeTold,
   clausesOf,
@@ -27,7 +28,8 @@ import { clearTopicsIn, topicIn } from './topics.js';
  * and never guess an item: when the item is unclear the answer is `clarify`, even with one item on
  * the bill. A question never prepares a change. A question about discounts is about one item when
  * it names that item, or when it points back to an item of an earlier turn ("is there a discount on
- * it"); otherwise it is about every discount, whatever was said before.
+ * it"); otherwise it is about every discount, whatever was said before. A short answer that only picks
+ * an item of the store completes the addition that the caller asked for before the question.
  *
  * The rules fill in the same form as the live model, and the same function makes the intent of it,
  * so that a sentence they understand leads to the same place as one that the model understands.
@@ -154,6 +156,11 @@ function tasksOf(clauses: readonly Clause[]): Reply {
 
 /** The reply form as the rules fill it in for one utterance, in lower case. */
 function replyTo(utterance: string, context: IntentContext): Reply {
+  const completed = additionCompleted(utterance, context, (turn, then) => {
+    const before = replyTo(turn, then);
+    return before.kind === 'asks' ? before.requests : [];
+  });
+  if (completed !== undefined) return { kind: 'asks', questions: [], requests: [completed] };
   const clauses = clausesOf(utterance, context);
   // "Help" alone asks what the call can do. "Help me carry this" wants somebody to come.
   const callsForHelp = (): boolean =>

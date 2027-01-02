@@ -470,12 +470,13 @@ function checkEntry(entry, index, seenIds, catalog, server, problems) {
       if (!PENDING_KINDS.includes(value.kind)) {
         add(`pendingClarification.kind must be one of ${PENDING_KINDS.join(', ')}`);
       }
+      // A question can offer items on the bill and items of the store: the rest of the catalog.
       if (
         !Array.isArray(value.candidates) ||
         value.candidates.length === 0 ||
-        value.candidates.some((sku) => !candidates.includes(sku))
+        value.candidates.some((sku) => !catalog.has(sku))
       ) {
-        add("pendingClarification.candidates must be SKUs from this entry's candidates");
+        add('pendingClarification.candidates must be a non-empty list of SKUs of the catalog');
       } else {
         pending = { kind: value.kind, keys: value.candidates };
       }

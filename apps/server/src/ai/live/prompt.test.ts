@@ -82,6 +82,14 @@ describe('the system prompt', () => {
     ['words that fit several items', 'When the words could mean several items'],
     ['the bill comes before the store', 'Words that fit an item of candidates mean that one'],
     ['a pronoun is the item of the recent turns', '"It", "that one" and the like mean the item'],
+    [
+      'a pronoun is not an item that was only offered beside another',
+      '"It", "that one" and the like mean the item that the recent turns or the pending question are about, when that is one item.',
+    ],
+    [
+      'an answer completes what was asked before',
+      'When the sentence answers pendingQuestion, reply with the whole question or request that the answer completes.',
+    ],
     ['what no list can answer is noData', 'that none of these can answer'],
     ['what no list can answer stays a question', 'It stays a question and is never callCashier.'],
     [
@@ -124,6 +132,14 @@ describe('the system prompt', () => {
     ],
   ])('[F04] has a rule: %s', (_name, sentence) => {
     expect(PROMPT).toContain(sentence);
+  });
+
+  it('[F04] says in one sentence that the items of the pending question may be of either list', () => {
+    const ofBoth =
+      /\beither list\b|\bboth lists\b|\bcandidates\b.*\bstoreItems\b|\bstoreItems\b.*\bcandidates\b/;
+    const sentences = PROMPT.split(/(?<=[.:]) /);
+    const saying = sentences.filter((one) => one.includes('pendingQuestion') && ofBoth.test(one));
+    expect(saying).toHaveLength(1);
   });
 
   it.each([
@@ -212,6 +228,32 @@ describe('what the model is sent for the sample bill', () => {
       storeItems: inStore.map((item, index) => ({ ...listed(item), ref: `s${String(index + 1)}` })),
     } as unknown as IntentContext;
     expect(renderContext(careless)).toBe(renderContext(context));
+  });
+
+  it('[T15] names the items that a pending question offered by their references alone, those of the store too', () => {
+    const [offBill] = inStore;
+    const [first] = onBill;
+    if (offBill === undefined || first === undefined) throw new Error('expected both lists');
+    const asked = buildIntentContext({
+      utterance: 'that one',
+      candidates: onBill.map(listed),
+      storeItems: inStore.map(listed),
+      recentTurns: [],
+      pendingClarification: {
+        kind: 'whichItem',
+        keys: [offBill, first].map((item) => listed(item).key),
+      },
+    }).context;
+    const message = renderContext(asked);
+    expect(dataOf(message)).toMatchObject({
+      pendingQuestion: { kind: 'whichItem', refs: ['s1', 'r1'] },
+    });
+    // Beside the references the message is the one of a question with nothing pending.
+    expect(dataOf(message)).toEqual({
+      ...(dataOf(renderContext({ ...asked, pendingClarification: null })) as object),
+      pendingQuestion: { kind: 'whichItem', refs: ['s1', 'r1'] },
+    });
+    for (const { sku } of basket.catalog) expect(message).not.toContain(sku);
   });
 
   it('[F04] says nothing of the store’s items when they are not known', () => {

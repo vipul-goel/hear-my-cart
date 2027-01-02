@@ -53,10 +53,13 @@ function run(
 const folders: string[] = [];
 /** A list with only the entries of these ids. */
 async function shortList(...ids: readonly string[]): Promise<string> {
+  return listOf(ids.map((id) => list.utterances.find((entry) => entry.id === id)));
+}
+/** A list with these entries, sound or not. */
+async function listOf(utterances: readonly unknown[]): Promise<string> {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'sentences-'));
   folders.push(folder);
   const file = path.join(folder, 'list.json');
-  const utterances = ids.map((id) => list.utterances.find((entry) => entry.id === id));
   await fs.writeFile(file, JSON.stringify({ version: 1, utterances }));
   return file;
 }
@@ -234,6 +237,47 @@ describe('the comparison of models', () => {
     const { code, stderr } = await run(['--provider', 'fake', '--utterances', file]);
     expect(code).toBe(1);
     expect(stderr).toContain('sum-rice-and-tea: expected names the unknown sku "MLK"');
+  });
+
+  describe('the items that a pending question of an entry offered', () => {
+    /** An answer to "Which ... do you mean?", with the tea and the rice on the bill. */
+    const answering = (offered: readonly string[], ref: string) => ({
+      id: 'answer-to-which',
+      category: 'follow-up',
+      utterance: 'The second one.',
+      candidates: ['TEA', 'RIC'],
+      pendingClarification: { kind: 'whichItem', candidates: offered },
+      expected: { kind: 'addDraft', ref, quantity: 1 },
+    });
+
+    it.each([
+      ['both on the bill', ['RIC', 'TEA'], 'TEA'],
+      ['both of the store alone', ['COF-I', 'COF-F'], 'COF-F'],
+      ['one on the bill and one of the store', ['TEA', 'COF-F'], 'COF-F'],
+    ])('[F04] may be %s', async (_where, offered, ref) => {
+      const file = await listOf([answering(offered, ref)]);
+      const { code, stdout, stderr } = await run([
+        ...['--provider', 'fake', '--json'],
+        ...['--utterances', file],
+      ]);
+      expect(stderr).not.toContain('pendingClarification');
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout)).toMatchObject({ models: [{ entries: 1, correct: 1 }] });
+    });
+
+    it.each([
+      ['an item that the catalog does not have', ['COF-F', 'MLK']],
+      ['no item at all', []],
+    ])(
+      '[F04] may not be %s: the list is refused, and the entry is named',
+      async (_what, offered) => {
+        const file = await listOf([answering(offered, 'COF-F')]);
+        const { code, stdout, stderr } = await run(['--provider', 'fake', '--utterances', file]);
+        expect(code).toBe(1);
+        expect(stderr).toContain('answer-to-which: pendingClarification');
+        expect(stdout).not.toContain('Accuracy');
+      },
+    );
   });
 
   it('[F08] names every exit code in its help', async () => {

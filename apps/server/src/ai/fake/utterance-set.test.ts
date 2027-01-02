@@ -75,16 +75,28 @@ function withRefs(
   return { mapped: walk(answer), skus };
 }
 
-/** What is sent for an entry: its candidates as the bill, the rest of the catalog as the store's. */
-function sentFor({ utterance, candidates }: Entry) {
+/**
+ * What is sent for an entry: its candidates as the bill, the rest of the catalog as the store's, its
+ * turns and the items that its pending question offered.
+ */
+function sentFor({ utterance, candidates, recentTurns = [], pendingClarification }: Entry) {
   const listed = (skus: readonly string[]) =>
     skus.map((sku) => ({ key: sku, label: LABELS.get(sku) ?? '' }));
   const built = buildIntentContext({
     utterance,
     candidates: listed(candidates),
     storeItems: listed([...LABELS.keys()].filter((sku) => !candidates.includes(sku))),
-    recentTurns: [],
-    pendingClarification: null,
+    recentTurns: recentTurns.map(({ speaker, text }) => ({
+      speaker: speaker === 'caller' ? 'caller' : 'service',
+      text,
+    })),
+    pendingClarification:
+      pendingClarification === undefined
+        ? null
+        : {
+            kind: pendingClarification.kind === 'whichItem' ? 'whichItem' : 'howManyRemain',
+            keys: pendingClarification.candidates,
+          },
   });
   const { context } = built;
   const refs = new Map(
@@ -189,6 +201,7 @@ function faultsOf(entries: readonly Entry[]): readonly string[] {
     for (const sku of [...candidates, ...(pending?.candidates ?? [])]) {
       if (!LABELS.has(sku)) add(`"${sku}" is not in the catalog`);
     }
+    if (pending?.candidates.length === 0) add('the pending question offers nothing');
     if (alsoAccepted.length > 0 && note === '') add('no reason is given for the other answers');
 
     const { context, refOf } = sentFor(entry);
@@ -249,6 +262,51 @@ describe('the sentences for a comparison of models', () => {
 
   it('[F02] are no more than a run may cost', () => {
     expect(ENTRIES.length).toBeLessThanOrEqual(MOST_ENTRIES);
+  });
+
+  describe('the answers to a question that offered two items of the store', () => {
+    const ANSWERS = ['follow-up-filter-one-to-add', 'negation-filter-not-wanted'].map(entryOf);
+
+    it('[F04] are there: one picks an item and is its addition, one turns it down and asks for nothing', () => {
+      expect(ENTRIES).toHaveLength(MOST_ENTRIES);
+      expect(ANSWERS.map(({ utterance, expected }) => [utterance, expected])).toEqual([
+        ['The filter one.', { kind: 'addDraft', ref: 'COF-F', quantity: 1 }],
+        [
+          'Filter coffee is not what I want.',
+          {
+            kind: 'questions',
+            questions: [{ ask: 'onBill', of: 'named', refs: ['COF-F'], number: 0 }],
+          },
+        ],
+      ]);
+      for (const { candidates, recentTurns, pendingClarification } of ANSWERS) {
+        expect(pendingClarification).toEqual({
+          kind: 'whichItem',
+          candidates: ['COF-I', 'COF-F'],
+        });
+        expect(candidates.filter((sku) => sku.startsWith('COF'))).toEqual([]);
+        expect(recentTurns).toEqual([
+          { speaker: 'caller', text: 'Add a coffee.' },
+          {
+            speaker: 'service',
+            text: 'Which coffee do you mean: instant coffee or filter coffee?',
+          },
+        ]);
+      }
+    });
+
+    it.each(ANSWERS)('[F04] "$utterance" is sent with both items offered', (entry) => {
+      const { context, refOf } = sentFor(entry);
+      expect(context.pendingClarification).toEqual({
+        kind: 'whichItem',
+        refs: ['COF-I', 'COF-F'].map(refOf),
+      });
+    });
+
+    it.each(ANSWERS)('[F04] "$utterance" is read so by the built-in rules too', (entry) => {
+      const { context, refOf } = sentFor(entry);
+      expect(defaultFakeIntent(context)).toEqual(withRefs(entry.expected, refOf).mapped);
+    });
   });
 
   it('[F02] hold three plain sentences that a call has to answer, word for word', () => {
@@ -397,6 +455,16 @@ describe('a damaged list is noticed', () => {
   it.each<readonly [string, Partial<Entry>, string]>([
     ['an item no store has', { expected: asks({ refs: ['RIC', 'MLK'] }) }, 'not in the catalog'],
     ['an unknown candidate', { candidates: ['RIC', 'MLK'] }, 'not in the catalog'],
+    [
+      'a pending question about an item no store has',
+      { pendingClarification: { kind: 'whichItem', candidates: ['RIC', 'MLK'] } },
+      'not in the catalog',
+    ],
+    [
+      'a pending question about nothing',
+      { pendingClarification: { kind: 'whichItem', candidates: [] } },
+      'offers nothing',
+    ],
     ['an unknown ask', { expected: asks({ ask: 'price' }) }, 'no intent'],
     ['an unknown scope', { expected: asks({ of: 'some' }) }, 'no intent'],
     ['items beside a scope', { expected: asks({ of: 'all' }) }, 'no intent'],

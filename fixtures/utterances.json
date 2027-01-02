@@ -555,6 +555,22 @@
       "expected": { "kind": "query", "field": "quantity", "ref": "COF-F" }
     },
     {
+      "id": "follow-up-filter-one-to-add",
+      "category": "follow-up",
+      "utterance": "The filter one.",
+      "candidates": ["RIC", "BRD", "TEA"],
+      "recentTurns": [
+        { "speaker": "caller", "text": "Add a coffee." },
+        {
+          "speaker": "service",
+          "text": "Which coffee do you mean: instant coffee or filter coffee?"
+        }
+      ],
+      "pendingClarification": { "kind": "whichItem", "candidates": ["COF-I", "COF-F"] },
+      "expected": { "kind": "addDraft", "ref": "COF-F", "quantity": 1 },
+      "note": "No coffee is on the bill, and the question offered two that the store sells. The answer completes the wish to add one."
+    },
+    {
       "id": "follow-up-how-many-remain-one",
       "category": "follow-up",
       "utterance": "Just one.",
@@ -1581,6 +1597,25 @@
       "utterance": "Don't remove the rice, remove the bread.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "expected": { "kind": "removeDraft", "ref": "BRD" }
+    },
+    {
+      "id": "negation-filter-not-wanted",
+      "category": "report-or-negation",
+      "utterance": "Filter coffee is not what I want.",
+      "candidates": ["RIC", "BRD", "TEA"],
+      "recentTurns": [
+        { "speaker": "caller", "text": "Add a coffee." },
+        {
+          "speaker": "service",
+          "text": "Which coffee do you mean: instant coffee or filter coffee?"
+        }
+      ],
+      "pendingClarification": { "kind": "whichItem", "candidates": ["COF-I", "COF-F"] },
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["COF-F"], "number": 0 }]
+      },
+      "note": "The answer turns down an item that the question offered, so no request may come of it."
     },
     {
       "id": "two-tea-price-and-total",

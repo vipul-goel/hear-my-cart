@@ -48,9 +48,13 @@ export interface IntentTurnInput {
   readonly text: string;
 }
 
-/** A question the service asked and the caller has not answered, about some of the candidates. */
+/** A question the service asked and the caller has not answered. */
 export interface PendingClarificationInput<Key> {
   readonly kind: PendingClarification['kind'];
+  /**
+   * The items the question was about, in the order it named them: lines on the bill and items of the
+   * store. One that is in neither list sent is left out.
+   */
   readonly keys: readonly Key[];
 }
 
@@ -120,9 +124,10 @@ export function buildIntentContext<Key>(input: IntentContextInput<Key>): BuiltIn
   let pendingClarification: PendingClarification | null = null;
   if (input.pendingClarification !== null) {
     const refs: IntentRef[] = [];
+    const sent = [...onBill.keys, ...(inStore?.keys ?? [])];
     for (const key of input.pendingClarification.keys) {
-      for (const [ref, candidateKey] of onBill.keys) {
-        if (candidateKey === key && !refs.includes(ref)) refs.push(ref);
+      for (const [ref, sentKey] of sent) {
+        if (sentKey === key && !refs.includes(ref)) refs.push(ref);
       }
     }
     pendingClarification = Object.freeze({

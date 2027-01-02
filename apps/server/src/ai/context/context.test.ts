@@ -786,7 +786,7 @@ describe('context builder', () => {
     expect(buildIntentContext(input()).context).not.toHaveProperty('storeItems');
   });
 
-  it('[F04] a pending question is about items on the bill only', () => {
+  it('[F04] a pending question names every item it offered, of the bill and of the store, in the order offered', () => {
     const built = buildIntentContext(
       input({
         candidates: [{ key: instant, label: 'Instant coffee 200 g' }],
@@ -794,7 +794,107 @@ describe('context builder', () => {
         pendingClarification: { kind: 'whichItem', keys: [tea, instant] },
       }),
     );
-    expect(built.context.pendingClarification).toEqual({ kind: 'whichItem', refs: ['r1'] });
+    expect(built.context.pendingClarification).toEqual({ kind: 'whichItem', refs: ['s1', 'r1'] });
+  });
+
+  describe('the items that a pending question offered', () => {
+    /** The store sells the tea and both coffees, and the bill has none of them. */
+    const ofTheStore = [
+      { key: tea, label: 'Tea 250 g' },
+      { key: instant, label: 'Instant coffee 200 g' },
+      { key: filter, label: 'Filter coffee 500 g' },
+    ];
+    const offering = (
+      keys: readonly Key[],
+      lists: Partial<IntentContextInput<Key>> = { candidates: [], storeItems: ofTheStore },
+    ) => buildIntentContext(input({ ...lists, pendingClarification: { kind: 'whichItem', keys } }));
+
+    it('[F04] are named also when none of them is on the bill, and each reference leads back to its item', () => {
+      const built = offering([instant, filter]);
+      const refs = built.context.pendingClarification?.refs ?? [];
+      expect(refs).toEqual(['s2', 's3']);
+      expect(refs.map((ref) => built.keyFor(ref))).toEqual([instant, filter]);
+      expect(Object.isFrozen(refs)).toBe(true);
+    });
+
+    it('[F04] stand in the order offered, not in that of the lists, and each once', () => {
+      expect(offering([filter, instant]).context.pendingClarification?.refs).toEqual(['s3', 's2']);
+      const mixed = offering([filter, tea, filter, instant, tea], {
+        candidates: [
+          { key: instant, label: 'Instant coffee 200 g' },
+          { key: tea, label: 'Tea 250 g' },
+        ],
+        storeItems: [{ key: filter, label: 'Filter coffee 500 g' }],
+      });
+      expect(mixed.context.pendingClarification?.refs).toEqual(['s1', 'r2', 'r1']);
+    });
+
+    it('[F04] leave out an item that is in neither list', () => {
+      const built = offering([tea, { line: 'line-nowhere' }, filter], {
+        candidates: [{ key: tea, label: 'Tea 250 g' }],
+        storeItems: [{ key: filter, label: 'Filter coffee 500 g' }],
+      });
+      expect(built.context.pendingClarification?.refs).toEqual(['r1', 's1']);
+    });
+
+    it('[F04] leave out every item beyond those that are sent, of either list', () => {
+      const listOf = (name: string, count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          key: { line: `${name}-${String(index)}` },
+          label: `${name} ${String(index)}`,
+        }));
+      const candidates = listOf('bill', MAX_CANDIDATES + 2);
+      const storeItems = listOf('store', MAX_STORE_ITEMS + 2);
+      const keys = [...storeItems, ...candidates].map(({ key }) => key);
+      const built = offering(keys, { candidates, storeItems });
+      expect(built.context.pendingClarification?.refs).toEqual([
+        ...(built.context.storeItems ?? []).map(({ ref }) => ref),
+        ...built.context.candidates.map(({ ref }) => ref),
+      ]);
+      expect(built.context.pendingClarification?.refs).toHaveLength(
+        MAX_CANDIDATES + MAX_STORE_ITEMS,
+      );
+    });
+
+    it('[F04] leave out every item of the store when its list is not known', () => {
+      const built = offering([filter, instant], {
+        candidates: [{ key: instant, label: 'Instant coffee 200 g' }],
+      });
+      expect(built.context).not.toHaveProperty('storeItems');
+      expect(built.context.pendingClarification?.refs).toEqual(['r1']);
+    });
+
+    it('[T15] go out as references alone: no name, key, price or quantity stands in the question, and no key or amount anywhere', () => {
+      /** An item with all that a careless caller might pass along. */
+      const marked = (name: string) => ({
+        key: { line: `KEYMARK-${name}` },
+        label: `LABELMARK ${name}`,
+        unitPricePaise: 'PRICEMARK',
+        quantity: 'COUNTMARK',
+        offer: 'OFFERMARK',
+      });
+      const onBill = marked('rice');
+      const inStore = marked('tea');
+      const notSent = marked('soap');
+      const { context } = buildIntentContext({
+        utterance: 'that one',
+        candidates: [onBill],
+        storeItems: [inStore],
+        recentTurns: [],
+        pendingClarification: {
+          kind: 'whichItem',
+          keys: [inStore.key, notSent.key, onBill.key],
+        },
+      });
+      expect(context.pendingClarification).toEqual({ kind: 'whichItem', refs: ['s1', 'r1'] });
+      expect(JSON.stringify(context.pendingClarification)).not.toContain('MARK');
+      const sent = JSON.stringify(context);
+      for (const mark of ['KEYMARK', 'PRICEMARK', 'COUNTMARK', 'OFFERMARK', 'soap']) {
+        expect(sent, mark).not.toContain(mark);
+      }
+      // Each name once: in the list that holds its item, and not again beside the question.
+      expect(sent.match(/LABELMARK/g)).toHaveLength(2);
+    });
   });
 
   it('[F02] tells a reference of a store item by its form', () => {

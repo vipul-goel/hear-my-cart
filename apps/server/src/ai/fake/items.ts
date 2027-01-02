@@ -1,5 +1,6 @@
 import type { IntentRef } from '@hear-my-cart/contracts';
 
+import { isStoreRef } from '../context/index.js';
 import type { IntentCandidate, IntentContext } from '../types.js';
 
 /*
@@ -105,7 +106,8 @@ export interface Piece {
 /** What an item comes in, for the patterns of the rules. */
 export const UNITS =
   '(?:packets?|packs?|bags?|box|boxes|loaf|loaves|bottles?|tins?|jars?|cartons?|pieces?|units?)';
-const MEASURES = '(?:kg|g|ml|l|kilos?|kilograms?|grams?|lit(?:re|er)s?)';
+/** What the size of an item is told in, for the patterns of the rules. */
+export const MEASURES = '(?:kg|g|ml|l|kilos?|kilograms?|grams?|lit(?:re|er)s?)';
 
 /** The steps to the plain form, in order. */
 const PLAIN_STEPS: readonly (readonly [RegExp, string])[] = [
@@ -180,12 +182,14 @@ export function namedIn({ mentions }: Piece): readonly Mention[] {
 }
 
 /**
- * The item an utterance that names none is about: the only one of a pending question, else the one
- * that the most recent turn naming any item names, when it names exactly one. Nothing else: a lone
- * item on the bill is not assumed, and a turn naming two items is not reached past.
+ * The item an utterance that names none is about: the only one on the bill of a pending question, else
+ * the one that the most recent turn naming any item names, when it names exactly one. Nothing else: a
+ * lone item on the bill is not assumed, and a turn naming two items is not reached past. An item of
+ * the store that a question only offered is not one that was spoken of, so "it" never means that.
  */
 export function itemBefore(context: IntentContext): IntentRef | undefined {
-  const [pending, another] = context.pendingClarification?.refs ?? [];
+  const offered = context.pendingClarification?.refs ?? [];
+  const [pending, another] = offered.filter((ref) => !isStoreRef(ref));
   if (pending !== undefined && another === undefined) return pending;
   for (const { text } of [...context.recentTurns].reverse()) {
     const refs = fitting(text.toLowerCase().match(/[a-z]+|\d+/g) ?? [], context);

@@ -33,9 +33,12 @@ export interface IntentContextTurn {
 
 /** A question the service asked and the caller has not answered yet. */
 export interface PendingClarification {
-  /** `whichItem`: several candidates matched. `howManyRemain`: a relative change had no count. */
+  /** `whichItem`: several items matched. `howManyRemain`: a relative change had no count. */
   readonly kind: 'whichItem' | 'howManyRemain';
-  /** The candidates the question was about. */
+  /**
+   * The items the question was about, in the order it named them: of `candidates`, of `storeItems`
+   * or of both. References alone, and only of items that are sent in one of those lists.
+   */
   readonly refs: readonly IntentRef[];
 }
 

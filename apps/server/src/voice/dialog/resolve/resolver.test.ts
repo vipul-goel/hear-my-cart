@@ -300,9 +300,12 @@ describe('[T04] references: a follow-up answers the pending question', () => {
     expect(h.words(resolution)).toBe('Filter coffee is not on the bill.');
     const context = lastSent(h);
     expect(refOf(context, 'Filter coffee')).toBeUndefined();
+    // The filter coffee is an item of the store now, and the question still names both, in its order.
+    const inStore = context.storeItems?.find(({ label }) => label.startsWith('Filter coffee'));
+    expect(inStore).toBeDefined();
     expect(context.pendingClarification).toEqual({
       kind: 'whichItem',
-      refs: [ref(context, 'Instant coffee')],
+      refs: [ref(context, 'Instant coffee'), inStore?.ref],
     });
   });
 

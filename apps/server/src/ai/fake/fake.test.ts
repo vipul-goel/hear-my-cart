@@ -6,6 +6,7 @@ import basket from '../../../../../fixtures/basket.json' with { type: 'json' };
 import utterances from '../../../../../fixtures/utterances.json' with { type: 'json' };
 import { createLineCapture, createLogger, type LineCapture } from '../../logging/index.js';
 import { checkEveryHarness, harness } from '../../voice/dialog/resolve/test-support.js';
+import { buildIntentContext, isStoreRef } from '../context/index.js';
 import type { IntentContext, RedactedText } from '../types.js';
 import { createFakeIntentProvider, type FakeIntentProvider } from './index.js';
 
@@ -486,6 +487,153 @@ describe('fake intent provider: built-in rules', () => {
       ok: true,
       intent: { kind: 'removeDraft', ref: 'r2' },
     });
+  });
+});
+
+describe('fake intent provider: the answer to a question that offered items of the store', () => {
+  const INSTANT = 'Instant coffee 200 g';
+  const FILTER = 'Filter coffee 200 g';
+  const RICE = 'Rice 5 kg';
+  const TEA = 'Tea 250 g';
+  const WHICH = 'Which coffee do you mean: instant coffee or filter coffee?';
+  const UNSUPPORTED = { kind: 'unsupported' };
+
+  interface Said {
+    readonly utterance: string;
+    readonly onBill?: readonly string[];
+    readonly inStore?: readonly string[];
+    /** The caller's turn and the call's, in turns, oldest first. */
+    readonly turns?: readonly string[];
+    /** What the question that waits offered; null when none waits. */
+    readonly offered?: readonly string[] | null;
+  }
+
+  /** What a call sends, by the code that it uses for that. By default no coffee is on the bill. */
+  function sent({
+    utterance,
+    onBill = [RICE],
+    inStore = [INSTANT, FILTER, TEA],
+    turns = ['Add a coffee.', WHICH],
+    offered = [INSTANT, FILTER],
+  }: Said): IntentContext {
+    const listed = (labels: readonly string[]) => labels.map((label) => ({ key: label, label }));
+    return buildIntentContext({
+      utterance,
+      candidates: listed(onBill),
+      storeItems: listed(inStore),
+      recentTurns: turns.map((turn, index) => ({
+        speaker: index % 2 === 0 ? 'caller' : 'service',
+        text: turn,
+      })),
+      pendingClarification: offered === null ? null : { kind: 'whichItem', keys: offered },
+    }).context;
+  }
+
+  const answerTo = async (asked: IntentContext): Promise<unknown> => {
+    const proposal = await setup().fake.propose(asked, live());
+    return proposal.ok ? proposal.intent : proposal;
+  };
+  const adding = (ref: string, quantity: number) => ({ kind: 'addDraft', ref, quantity });
+
+  it.each([
+    ['The filter one.', 'Add a coffee.', adding('s2', 1)],
+    ['The instant one.', 'Add a coffee.', adding('s1', 1)],
+    ['The filter one.', 'Add coffee.', adding('s2', 1)],
+    ['The filter one.', 'Add two coffees.', adding('s2', 2)],
+    ['The filter one.', 'Can I have a coffee?', adding('s2', 1)],
+  ])('[F04] "%s" after "%s" completes the addition', async (utterance, before, intent) => {
+    expect(await answerTo(sent({ utterance, turns: [before, WHICH] }))).toEqual(intent);
+  });
+
+  it.each([
+    'How much is the coffee?',
+    'Remove the coffee.',
+    'Did you add a coffee?',
+    "Don't add a coffee.",
+    'Is there a discount on the coffee?',
+  ])('[F04] "The filter one." is no addition after "%s"', async (before) => {
+    const asked = sent({ utterance: 'The filter one.', turns: [before, WHICH] });
+    expect(await answerTo(asked)).toEqual(UNSUPPORTED);
+  });
+
+  it('[F04] only the turn of the caller right before the question counts, and not an older wish', async () => {
+    const turns = ['Add a coffee.', WHICH, 'How much is the coffee?', WHICH];
+    expect(await answerTo(sent({ utterance: 'The filter one.', turns }))).toEqual(UNSUPPORTED);
+  });
+
+  it('[F04] "The filter one." is no addition without the turn before it, and none when no question waits', async () => {
+    const utterance = 'The filter one.';
+    expect(await answerTo(sent({ utterance, turns: [] }))).toEqual(UNSUPPORTED);
+    expect(await answerTo(sent({ utterance, offered: null }))).toEqual(UNSUPPORTED);
+  });
+
+  it.each(['The tea one.', 'That one.', 'The second shelf.', 'Neither.', 'Both.', 'No.', 'Yes.'])(
+    '[F04] "%s" names none of the items offered and adds nothing',
+    async (utterance) => {
+      expect(JSON.stringify(await answerTo(sent({ utterance })))).not.toContain('addDraft');
+    },
+  );
+
+  it('[F04] "Filter coffee is not what I want." asks whether it is on the bill, as a negation does', async () => {
+    expect(await answerTo(sent({ utterance: 'Filter coffee is not what I want.' }))).toEqual({
+      kind: 'questions',
+      questions: [{ ask: 'onBill', of: 'named', refs: ['s2'], number: 0 }],
+    });
+  });
+
+  it.each([
+    'Not the filter one.',
+    "I don't want the filter coffee.",
+    "Don't add the filter one.",
+    'No filter coffee.',
+  ])('[F04] "%s" turns the item down and adds nothing', async (utterance) => {
+    expect(JSON.stringify(await answerTo(sent({ utterance })))).not.toContain('addDraft');
+  });
+
+  const POINTING = [
+    'Remove it.',
+    'Remove that one.',
+    'Make it two.',
+    'Add that one.',
+    'I want that one.',
+    'How much is it?',
+    'How many are there?',
+    'Is there a discount on it?',
+    'Ask the cashier about it.',
+    'That one.',
+  ];
+  const OFFERS: readonly (readonly [string, Said])[] = [
+    ['two items of the store', { utterance: '' }],
+    ['one item of the store', { utterance: '', offered: [FILTER] }],
+    [
+      'an item of the bill and one of the store',
+      { utterance: '', onBill: [INSTANT, RICE], inStore: [FILTER, TEA] },
+    ],
+  ];
+
+  it.each(OFFERS)(
+    '[F04] "it" and "that one" mean what they meant without the items of the store, when the question offered %s',
+    async (_offer, said) => {
+      for (const turns of [[], ['Add a coffee.', WHICH], ['How much is the rice?', WHICH]]) {
+        for (const utterance of POINTING) {
+          const asked = sent({ ...said, turns, utterance });
+          const spokenOf: IntentContext = {
+            ...asked,
+            pendingClarification: {
+              kind: 'whichItem',
+              refs: (asked.pendingClarification?.refs ?? []).filter((ref) => !isStoreRef(ref)),
+            },
+          };
+          const about = `"${utterance}" after "${turns.join(' ')}"`;
+          expect(await answerTo(asked), about).toEqual(await answerTo(spokenOf));
+        }
+      }
+    },
+  );
+
+  it('[F04] "Remove it." asks which item when the only item offered is one of the store', async () => {
+    const asked = sent({ utterance: 'Remove it.', turns: [], offered: [FILTER] });
+    expect(await answerTo(asked)).toEqual({ kind: 'clarify', change: 'item' });
   });
 });
 
