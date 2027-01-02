@@ -501,7 +501,7 @@ Also do not:
 1. The bill read aloud as it is scanned, and everything else built after `6221566`, has not been heard on a phone ([section 5](#5-what-can-be-shown-after-each-stage-of-the-build)). Whether the lines are easy to follow at a checkout is not known.
 2. On the two calls of 31 December 2026 the platform reported the end of the question by itself in all six readbacks, as worked out from the times in the log, and a plain "yes" was taken each time. Six of six is an observation, not a promise. When the report does not come, the time of a "yes" runs from the end of the whole message ([TRD.md](TRD.md), sections 9.1 and 20).
 3. A request can be sent by phone only with `PLAYBACK_TRACKER=event`. It is not the default.
-4. The present reply form of the language model has not been tried on a live model ([TRD.md](TRD.md#114-model-choice), section 11.4). That includes "Add a filter coffee." and "I need a bag."
+4. The present reply form of the language model has been tried on a live model with typed text only, on 2 January 2027. "Add a filter coffee." and "I need a bag." were read as expected. The prompt has changed since and has not been tried on a live model ([TRD.md](TRD.md#114-model-choice), section 11.4).
 5. Whether a Twilio trial account can use ConversationRelay, and the maximum call duration, are unverified.
 6. How the phone audio is captured for the video, and which captioning tool is used.
 7. No participant feedback exists yet.

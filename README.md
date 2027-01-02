@@ -129,7 +129,7 @@ The model never:
 
 The reading of the bill, keys, totals, request status, confirmations and alerts that are already on work without it. If it is slow or fails, the call asks the caller to say it again, and names the keypad from the second failure in a row on. A correction can be prepared by keys alone.
 
-The chosen model is `claude-opus-5-5`: in its latest run, on 1 January 2027 and with typed text, 186 of 199 replies were as expected. The reply form, the prompt and the list of sentences have changed since, and the present ones have not been tried on a live model; [section 11.4 of the technical requirements](docs/TRD.md#114-model-choice) has the figures.
+The chosen model is `claude-opus-5-5`: in its latest run, on 2 January 2027 and with typed text, 211 of 225 replies were as expected. The prompt and the list of sentences have changed since, and the present ones have not been tried on a live model; [section 11.4 of the technical requirements](docs/TRD.md#114-model-choice) has the figures.
 
 ## Setting up the phone side
 
@@ -193,7 +193,7 @@ No test contacts Twilio or a language model. GitHub Actions runs lint, the type 
 | `node scripts/scan-logs.mjs <file or folder>` | The same for saved logs, and for pairing codes |
 | `node scripts/audit-history.mjs` | Looks for secrets and phone numbers in the git history: the commits, files, messages and author data reachable from `HEAD`, the remote branches and the tags. It also looks for email addresses, home folders, tunnel hosts, signed links and log files, and checks the text of `LICENSE`. It knows only what was fetched, so run it in a full clone right after `git fetch --tags`. It refuses a shallow clone. |
 | `node scripts/latency-summary.mjs <log file>` | Sample size, median and slowest of the response times in a server log |
-| `node scripts/model-compare.mjs --provider fake` | Checks the comparison script itself: each of the 225 sentences in `fixtures/utterances.json` gets a scripted, correct answer. It says nothing about any model, the mock included. `--help` explains a run against a live model, which costs money. |
+| `node scripts/model-compare.mjs --provider fake` | Checks the comparison script itself: each of the 240 sentences in `fixtures/utterances.json` gets a scripted, correct answer. It says nothing about any model, the mock included. `--help` explains a run against a live model, which costs money. |
 | `node scripts/clean-clone.mjs` | Clones this repository, as committed, into a temporary folder. There it runs `npm ci`, lint, the type check, the tests, the build and the link check, then starts local mode and checks that the server and the page answer. It downloads every npm package again and takes as long as all these steps together. `--e2e` adds the browser tests, with the browser already installed. It removes the folder at the end, unless `--keep` is given. |
 | `node scripts/third-party-notices.mjs` | Writes `docs/third-party-notices.md` from the lockfile and the installed packages; run `npm ci` first. `--check` writes nothing and says whether the file is up to date. |
 | `node scripts/probe-health.mjs --url <origin>` | Asks a running server once for `/healthz`, with a time limit that `--timeout <seconds>` sets. It passes only for status 200 with exactly `{"ok":true}`. A pass does not prove that calls work. |
