@@ -26,8 +26,9 @@ import { askToWithdraw, asksAgain, type Kind } from './t06-spoken-support.js';
  * playback trackers. Every message of the platform comes over the signed relay socket at a time the
  * test chooses, with about the times of live calls: each sentence is reported as it ends, the sentence
  * after the question takes 2.2 seconds, and often nothing shows that a short answer has begun but an
- * event 2 ms before its words. No live call has shown yet that a question is reported by itself when
- * another sentence follows it. Times are counted from the end of the whole message.
+ * event 2 ms before its words. That a question is reported by itself when another sentence follows it
+ * shows only in the times of six answers on live calls, and in no log line. Times are counted from the
+ * end of the whole message.
  */
 
 /** The new quantity in the keypad menu. As built. */

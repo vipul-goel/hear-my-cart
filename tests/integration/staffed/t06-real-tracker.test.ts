@@ -28,8 +28,8 @@ import { KEYS_ALONE, KEYS_OF_ANSWER, YES_TOO_EARLY, withKeys } from './t06-spoke
  * The event tracker says so only when the platform has reported the whole readback as played, in the
  * order live calls have shown. The mock caller plays those events here as live calls have
  * shown them: the speaking events say `on` and `off`, and `tokensPlayed` comes as a sentence ends, with
- * the text just played. Not seen yet is a `tokensPlayed` after a question mark that another sentence
- * follows, as in a readback.
+ * the text just played. That one comes after a question mark that another sentence follows, as in a
+ * readback, shows only in the times of six answers on live calls, and in no log line.
  */
 
 /** The question for the new quantity in the keypad menu. As built. */

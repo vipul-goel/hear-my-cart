@@ -5,9 +5,9 @@ import { relayFrame } from './frames.js';
  * said. The events, their values, their order and about how far apart they come are those of live
  * calls, as in `fixtures/relay/speech/`. On every call whose log tells the values they were `on` and
  * `off`. `tokensPlayed` came mostly once for each sentence, as it ended, with the text just played; two
- * short sentences could share one, which is not played here. Not seen yet is a `tokensPlayed` after a
- * question mark that another sentence follows. So the player reports such a question by itself, or as
- * one with the rest of its line when a test asks for that.
+ * short sentences could share one, which is not played here. That one comes after a question mark that
+ * another sentence follows shows only in the times of six answers, and in no log line. So the player
+ * reports such a question by itself, or as one with the rest of its line when a test asks for that.
  */
 
 /** How far apart the messages come, in milliseconds: for each, a time that is ordinary on live calls. */

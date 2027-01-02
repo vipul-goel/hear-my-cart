@@ -46,9 +46,10 @@ import { parseConnectTwiml, type ConnectTwiml } from './twiml.js';
  * - the platform closes the socket itself once the server has sent `end`, with close code 1000,
  *   after the speech sent before `end`.
  *
- * Not seen on a live call: a `tokensPlayed` after a question mark that another sentence follows, which
- * `playOut` can report either way; and a key pressed after a line was sent and before its audio begins. `press`
- * sends the key alone then too, and `cutWithKey` lets the audio begin first.
+ * Seen on a live call only by the times of six answers, on 31 December 2026, and in no log line: a
+ * `tokensPlayed` after a question mark that another sentence follows, which `playOut` can report
+ * either way. Not seen on a live call: a key pressed after a line was sent and before its audio
+ * begins. `press` sends the key alone then too, and `cutWithKey` lets the audio begin first.
  */
 
 /** Signature header the platform sets, in lower case. */

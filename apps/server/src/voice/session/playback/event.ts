@@ -23,11 +23,12 @@ import { createChangeListeners, createShapeRecorder } from './shapes.js';
  *   `tokensPlayed` and an `interrupt`.
  * - Lines that the caller's voice cuts off before any of them was heard never open: only the
  *   `interrupt` comes, while the caller is speaking.
- * There were seven live calls. On the four whose logs tell the values, the speaking events always said
+ * There were nine live calls. On the six whose logs tell the values, the speaking events always said
  * `on` or `off`. `tokensPlayed` held the text just played, and came mostly once for each sentence, as
- * that sentence ended; two short sentences could share one. It has not been seen yet after a question
- * mark that another sentence follows. The platform's message reference describes none of it. An answer
- * that would rest on any other value is `unknown`, as with the fail-closed tracker.
+ * that sentence ended; two short sentences could share one. On the two calls of 31 December 2026 the
+ * times of six answers show that the question was reported by itself when another sentence followed
+ * it; no log line says so, and the platform's message reference describes none of it. An answer that
+ * would rest on any other value is `unknown`, as with the fail-closed tracker.
  *
  * The answers, the same for every line of a stretch:
  * - `finished`: the stretch opened, reported pieces, and closed by itself, with no key, `interrupt`,

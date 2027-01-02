@@ -138,8 +138,10 @@ export function playback(pieces: readonly Piece[], endsAt = SENTENCE_MS): At[] {
 }
 
 /**
- * The first reading of the question, each sentence reported as it ends, as live calls mostly had it. No
- * live call has shown yet that a question is reported by itself when another sentence follows it.
+ * The first reading of the question, each sentence reported as it ends, as live calls mostly had it. On
+ * the two calls of 31 December 2026 the times of six answers showed that the question was reported by
+ * itself when another sentence followed it. That is worked out from the times, and is no promise of the
+ * platform.
  */
 export const played = (kind: Kind, sentenceMs = SENTENCE_MS): At[] =>
   playback(ownPieces(kind, sentenceMs), sentenceMs);
