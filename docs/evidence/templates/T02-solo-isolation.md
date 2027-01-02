@@ -28,9 +28,12 @@ The recorded test run is the evidence.
 
 ## Human-observed part
 
-| Clause | Observed by caller A | Observed by caller B | Result |
-|---|---|---|---|
-| T02, human-observed part: the starting total each observer heard | | | |
-| T02, human-observed part: one caller's change was not heard on the other call | | | |
+| Clause | Observed | Result |
+|---|---|---|
+| T02, human-observed part: every item heard, in order, by caller A's observer | | |
+| T02, human-observed part: every item heard, in order, by caller B's observer | | |
+| T02, human-observed part: the total after the last scan, as caller A's observer heard it | | |
+| T02, human-observed part: the total after the last scan, as caller B's observer heard it | | |
+| T02, human-observed part: one caller made a change, and it was not heard on the other caller's call | | |
 
 Leave out what section 10 of `docs/TEST_PLAN.md` lists under sanitisation.

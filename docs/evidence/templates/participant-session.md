@@ -33,6 +33,7 @@ Record no name or contact detail.
 | First checkout | |
 | Compared with asking a cashier | |
 | Pairing time | |
+| Whether the bill as it is read aloud can be followed | |
 | Independence | |
 | Alert usefulness | |
 | Error recovery | |

@@ -34,17 +34,23 @@ First, the checks of section 9 of `docs/TEST_PLAN.md`, recorded in `docs/evidenc
 |---|---|---|
 | Section 9 checks: early key, fresh key, buffered digits, interruption by speech, keys during speech (reference to that record) | | |
 
-Then, with the event-observing tracker, the exercise of T06, repeated on a live call, one row for each step in the order the exercise lists them.
+Then, with the event-observing tracker, the exercise of T06, repeated on a live call, with rows for each step in the order the exercise lists them.
 
 | Step of the T06 exercise | What was done and heard | Card appeared on the register | Result |
 |---|---|---|---|
-| Step 1 | | | |
-| Step 2 | | | |
-| Step 3 | | | |
-| Step 4 | | | |
-| Step 5 | | | |
-| Step 6 | | | |
-| Step 7, first fresh confirmation | | | |
-| Step 7, second | | | |
+| Answer yes before the question ends | | | |
+| Give a partial answer | | | |
+| Give a mixed answer | | | |
+| Give an unclear answer | | | |
+| Press 1 early | | | |
+| Deliver buffered digits | | | |
+| Interrupt the readback | | | |
+| Let it expire | | | |
+| Cancel by saying no | | | |
+| Cancel with 2 | | | |
+| Confirm a fresh draft twice by voice: first yes | | | |
+| Confirm a fresh draft twice by voice: second yes | | | |
+| Confirm a fresh draft twice by key: first 1 | | | |
+| Confirm a fresh draft twice by key: second 1 | | | |
 
 Leave out what section 10 of `docs/TEST_PLAN.md` lists under sanitisation.
