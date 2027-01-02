@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 import {
   ABOUT_NONE,
@@ -300,6 +300,50 @@ describe('[T06] which item an offer is about', () => {
     await call.freshYes();
     call.expectSentOnly();
   });
+
+  // The words never put another item in the place of the one proposed (docs/FEATURES.md, F04), and
+  // neither does what was spoken of before: the item of the offer is the one of the reply, or none.
+  const PRICE_OF_TEA = 'How much is the tea?';
+
+  it.each<{ title: string; teaBefore: boolean; ask: Ask }>([
+    {
+      title: 'the words name the bread, and the reply gives the rice',
+      teaBefore: false,
+      ask: { ...ABOUT_NONE, words: 'Is the bread fresh?', step: unanswerable('rice') },
+    },
+    {
+      title: 'the tea was spoken of before, and the reply gives no item',
+      teaBefore: true,
+      ask: ABOUT_NONE,
+    },
+    {
+      title: 'the tea was spoken of before, and the reply gives the tea',
+      teaBefore: true,
+      ask: { ...ABOUT_TEA, words: ABOUT_NONE.words },
+    },
+  ])(
+    '[T06][F04] $title: "$ask.words" is offered as "$ask.question", and a yes sends just that',
+    async ({ teaBefore, ask }) => {
+      const call = new MoreCall(ask, 'staffed', 'event');
+      await call.linked();
+      if (teaBefore) {
+        call.reply(PRICE_OF_TEA, (context) => {
+          const [ref] = refsOf(context, 'tea');
+          if (ref === undefined) throw new Error('The tea was not sent to the model.');
+          return answerWith({ kind: 'query', field: 'linePrice', ref });
+        });
+        call.heard();
+        await call.speak(PRICE_OF_TEA);
+        expect(call.heard().join(' ')).toMatch(/\btea\b.*\bone hundred sixty rupees\b/i);
+        await call.hearOut();
+        await call.silence(3_000);
+      }
+      await call.reads();
+      call.expectNoneSent('an offer sends nothing');
+      await call.freshYes();
+      call.expectSentOnly();
+    },
+  );
 });
 
 function questionsOf(step: ReturnType<Ask['step']>) {
@@ -360,7 +404,18 @@ describe('[T06] no order of words, keys and silence sends what was not read and 
     };
   }
 
-  it.each(Array.from({ length: 40 }, (_, index) => index + 1))('[T06] order %i', async (seed) => {
+  const ORDERS = Array.from({ length: 40 }, (_, index) => index + 1);
+  /** How many requests were sent in the orders that have run, and how many orders that is. */
+  let sentInAll = 0;
+  let ordersRun = 0;
+
+  // The checks below are made only when something was sent. So these orders show nothing unless some do.
+  afterAll(() => {
+    if (ordersRun < ORDERS.length) return;
+    expect(sentInAll, 'requests sent over all the orders').toBeGreaterThan(0);
+  });
+
+  it.each(ORDERS)('[T06] order %i', async (seed) => {
     const next = numbers(seed * 7_919);
     const call = new MoreCall(ABOUT_TEA, seed % 2 === 0 ? 'staffed' : 'solo', 'event');
     await call.linked();
@@ -407,5 +462,7 @@ describe('[T06] no order of words, keys and silence sends what was not read and 
       call.fakes.requests.update(sent.requestId, { status: 'DECLINED', decision: 'declined' });
       await call.silence(3_000);
     }
+    sentInAll += call.sent();
+    ordersRun += 1;
   });
 });

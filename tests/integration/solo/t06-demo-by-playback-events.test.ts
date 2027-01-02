@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { aboutStoreItem, byItsWords } from '../staffed/more-requests-call-support.js';
 import { expectNoKey, received } from '../staffed/spoken-support.js';
 import { KEYS_OF_ANSWER, YES_TOO_EARLY, speakUp, withKeys } from '../staffed/t06-spoken-support.js';
 import { FRAMES, YES_COUNTS_MS, type Reported } from '../staffed/t06-yes-by-time-support.js';
@@ -40,9 +41,9 @@ import { reviewsOf } from './spoken-support.js';
  * docs/FEATURES.md, F06 "Solo mode" and section 6.5). The server is given nothing but the platform's
  * messages: when the call speaks, each piece that was played, and the caller's words. A line that is
  * sent while another plays is played with it. The messages come in the order seen on live calls
- * (docs/TRD.md, section 20); whether the end of a question is reported by itself when a sentence
- * follows it was not seen yet, so everything runs in both ways. Nothing here is evidence for a phone
- * call.
+ * (docs/TRD.md, section 20). That the end of a question is reported by itself when a sentence follows
+ * it shows only in the times of six answers on live calls and in no log line, so everything runs in
+ * both ways. Nothing here is evidence for a phone call.
  */
 
 const TOTAL = 'What is my total?';
@@ -153,8 +154,11 @@ async function listenUntil({ world, caller }: Demo, last: string): Promise<strin
   }
 }
 
-/** The request was sent just now. It is received while "Sending your request." plays, and reviewed by itself. */
-async function expectReviewedByItself(call: Demo, outcome: string): Promise<void> {
+/**
+ * The request was sent just now. It is received while "Sending your request." plays, and reviewed by
+ * itself. Gives how long the call was quiet between the receipt and the outcome.
+ */
+async function expectReviewedByItself(call: Demo, outcome: string): Promise<number> {
   const { world, caller, demo } = call;
   const before = reviewsOf(demo);
   const pass = passOf(world);
@@ -168,9 +172,16 @@ async function expectReviewedByItself(call: Demo, outcome: string): Promise<void
   await caller.relay.playOut({ pass });
   expect(demo.cards.at(-1)?.status).toBe('DELIVERED');
   expect(reviewsOf(demo), 'not reviewed yet').toBe(before);
+  const from = world.now();
+  while (caller.relay.unheard().length === 0) {
+    if (world.now() - from > REVIEW_WITHIN_MS) throw new Error('The review brought no line.');
+    await world.pass(STEP_MS);
+  }
+  const quietMs = world.now() - from;
   expect(await listenUntil(call, ASK_ANOTHER)).toEqual([outcome, ASK_ANOTHER]);
   expect(demo.cards.at(-1)?.status).toBe('VERIFIED');
   expect(reviewsOf(demo), 'reviewed once').toBe(before + 1);
+  return quietMs;
 }
 
 const requestsOf = (demo: WatchedDemo): number =>
@@ -296,4 +307,194 @@ describe.each(WAYS)('[T06] a solo demo by voice on the event tracker, %s reporte
     expect(requestsOf(demo)).toBe(1);
     expect(sentOf(caller)).toBe(1);
   });
+});
+
+/*
+ * The judge path of docs/DEMO_PLAN.md, section 2, steps 1 to 10, in one piece. Every line that the
+ * plan prints is written out here as it stands there, and at the end the whole call is compared with
+ * them: no line is missing, added or in another place. Each sentence is reported as played when it
+ * ends. The sign that the caller speaks comes only together with the words of a "yes". For a longer
+ * sentence it mostly came as the sentence began (docs/TRD.md, section 20). When it comes with the
+ * words there too, the call cannot tell that the first sentence after "demo" was begun after the demo
+ * had started (docs/FEATURES.md, F01). Then the caller is asked once to say it again, as the plan
+ * tells under "If something goes differently", and the rest is as printed.
+ */
+const PRINTED = {
+  welcome:
+    'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. ' +
+    'Please do not say personal or payment details on this call. ' +
+    'To try the demo, say demo. If you have a code from the cashier, say code.',
+  bill: [
+    'This is a solo demo, and the cashier is simulated.',
+    'Nothing is scanned yet. I will read each item as it is scanned.',
+    'Instant coffee, two hundred grams, two hundred forty rupees.',
+    'Rice, five kilos, four hundred rupees.',
+    'Instant coffee again. Two packets now, four hundred eighty rupees.',
+    'Bread, four hundred grams, one hundred rupees.',
+    'Tea, two hundred fifty grams, one hundred sixty rupees.',
+    'Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+    'You can ask me anything about it, or say only totals, or stop reading.',
+  ],
+  sayAgain: 'I did not catch that. Please say it again.',
+  twoPackets: 'Instant coffee. Two packets are on the register.',
+  makeItOne:
+    'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.',
+  sending: 'Sending your request.',
+  received: 'The simulated cashier received your request and is checking it.',
+  onePacket: 'Your bill now shows one packet. Your current total is nine hundred rupees.',
+  askAnother: "Ask about another item, or say, I'm finished.",
+  whichCoffee: 'Which coffee do you mean: instant coffee or filter coffee?',
+  addOne:
+    'Ask the cashier to add one packet of filter coffee, two hundred grams, at two hundred sixty rupees? Please say yes to send it, or no to cancel it.',
+  added:
+    'Your bill now shows one packet of filter coffee, two hundred sixty rupees. Your current total is one thousand one hundred sixty rupees.',
+  review:
+    'Your basket is marked ready for checkout. Five different items are on your bill, one of each. Your current total is one thousand one hundred sixty rupees. Shall I read every item?',
+  goodbye: 'The solo demo is finished, so this call will end now. Thank you, and goodbye.',
+} as const;
+
+/** How long the caller waits after the voice, where the plan asks for no count. */
+const PAUSE_MS = 1_500;
+/** "After about 5 seconds": with the step of the clock, and the time a change waits to be told. */
+const ABOUT_FIVE_SECONDS = { least: 4_500, most: 6_500 } as const;
+
+const MAKE_IT_ONE = 'Ask them to make it one.';
+const ADD_ONE = 'Add a filter coffee.';
+/** The same sentence with a word of it lost on the line. */
+const ADD_ONE_MISHEARD = 'Add a coffee.';
+const THE_FILTER_ONE = 'The filter one.';
+
+interface JudgePath {
+  readonly how: string;
+  /** True when also the sign of a longer sentence comes only together with its words. */
+  readonly signsLate: boolean;
+  /** What is said to the question of step 3 before its answer. */
+  readonly first: readonly string[];
+  /** Step 7: what the caller says, and what the call asks back before it reads the request back. */
+  readonly adding: readonly string[];
+  readonly asked: readonly string[];
+}
+
+const JUDGE_PATHS: readonly JudgePath[] = [
+  { how: 'as printed', signsLate: false, first: [], adding: [ADD_ONE], asked: [] },
+  {
+    how: 'with the question which coffee in step 7',
+    signsLate: false,
+    first: [],
+    adding: [ADD_ONE_MISHEARD, THE_FILTER_ONE],
+    asked: [PRINTED.whichCoffee],
+  },
+  {
+    how: 'with every sign of speech as late as its words, so that the question of step 3 is said twice',
+    signsLate: true,
+    first: [PRINTED.sayAgain],
+    adding: [ADD_ONE],
+    asked: [],
+  },
+];
+
+describe('[T06] the judge path of a solo demo by voice on the event tracker', () => {
+  it.each(JUDGE_PATHS)(
+    '[T02][T04][T06] steps 1 to 10, $how: every line in its order, 1,140, 900 and 1,160 rupees, and the goodbye',
+    async ({ signsLate, first, adding, asked }) => {
+      const shop = await openShop({}, { tracker: 'event' });
+      const { world } = shop;
+      const pass = passOf(world);
+      const sayInTheQuiet = async (words: string): Promise<string[]> => {
+        await world.pass(PAUSE_MS);
+        await caller.relay.speak(words, { pass, reportedLate: signsLate });
+        await world.settle();
+        return caller.heard();
+      };
+      expect(world.config.playbackTracker).toBe('event');
+      for (const words of [HOW_MANY_COFFEES, MAKE_IT_ONE, ADD_ONE, ADD_ONE_MISHEARD]) {
+        world.model.whenAsked(words, byItsWords);
+      }
+      // Written out, because the built-in mock provider reads "Add a coffee." as one more of the coffee
+      // on the bill, and so finds no addition that this answer could complete.
+      world.model.whenAsked(
+        THE_FILTER_ONE,
+        aboutStoreItem('filter coffee', (ref) => ({ kind: 'addDraft', ref, quantity: 1 })),
+      );
+
+      // 1. Dial, and listen.
+      const caller = await world.dial(NUMBER_A);
+      expect(caller.lines()).toEqual([PRINTED.welcome]);
+      await caller.relay.playOut({ pass });
+
+      // 2. "Demo", and then only listen. The bill begins empty.
+      expect(await sayInTheQuiet('Demo.')).toEqual([PRINTED.bill[0]]);
+      const demo = shop.demoOf(caller);
+      expect(demo.bill()?.totalPaise).toBe(0);
+      await caller.relay.playOut({ pass });
+      await hearTheScans(world, caller);
+      expect(caller.lines().slice(1)).toEqual(PRINTED.bill);
+      expect(demo.scans).toEqual(SCANNED);
+      expect(demo.bill()?.totalPaise).toBe(114_000);
+      const call: Demo = { world, caller, demo, playing: new Playing({ world, caller }) };
+
+      // 3. The question, and its answer.
+      for (const line of first) {
+        expect(await sayInTheQuiet(HOW_MANY_COFFEES)).toEqual([line]);
+        await caller.relay.playOut({ pass });
+      }
+      expect(await sayInTheQuiet(HOW_MANY_COFFEES)).toEqual([PRINTED.twoPackets]);
+      await caller.relay.playOut({ pass });
+
+      // 4. The request is read back. Nothing has been sent.
+      expect(await sayInTheQuiet(MAKE_IT_ONE)).toEqual([PRINTED.makeItOne]);
+      await call.playing.toTheEnd();
+      expect(demo.cards).toEqual([]);
+
+      // 5 and 6. Count to three, "yes", and wait.
+      expect(await yesAfter(call, PLAIN_YES_MS)).toEqual([PRINTED.sending]);
+      expect(demo.bill()?.totalPaise, 'the bill has not changed yet').toBe(114_000);
+      const quietMs = await expectReviewedByItself(call, PRINTED.onePacket);
+      expect(quietMs, 'about 5 seconds').toBeGreaterThanOrEqual(ABOUT_FIVE_SECONDS.least);
+      expect(quietMs, 'about 5 seconds').toBeLessThanOrEqual(ABOUT_FIVE_SECONDS.most);
+      expect(demo.bill()?.totalPaise).toBe(90_000);
+
+      // 7. The filter coffee is read back, at once or after the question which one is meant.
+      for (const [index, line] of [...asked, PRINTED.addOne].entries()) {
+        if (index > 0) await caller.relay.playOut({ pass });
+        expect(await sayInTheQuiet(adding[index] ?? '')).toEqual([line]);
+      }
+      await call.playing.toTheEnd();
+      expect(requestsOf(demo), 'a readback sends nothing').toBe(1);
+
+      // 8 and 9. Count to three, "yes", and wait.
+      expect(await yesAfter(call, PLAIN_YES_MS)).toEqual([PRINTED.sending]);
+      expect(demo.bill()?.totalPaise, 'the bill has not changed yet').toBe(90_000);
+      await expectReviewedByItself(call, PRINTED.added);
+      expect(demo.bill()?.totalPaise).toBe(116_000);
+
+      // 10. "I'm finished", and then nothing: after the quiet the call says goodbye and ends.
+      expect(await sayInTheQuiet("I'm finished.")).toEqual([PRINTED.review]);
+      expect(demo.bill()).toMatchObject({ state: 'READY', totalPaise: 116_000 });
+      await expectGoodbye(call, PRINTED.review);
+
+      expect(caller.lines()).toEqual([
+        PRINTED.welcome,
+        ...PRINTED.bill,
+        ...first,
+        PRINTED.twoPackets,
+        PRINTED.makeItOne,
+        PRINTED.sending,
+        PRINTED.received,
+        PRINTED.onePacket,
+        PRINTED.askAnother,
+        ...asked,
+        PRINTED.addOne,
+        PRINTED.sending,
+        PRINTED.received,
+        PRINTED.added,
+        PRINTED.askAnother,
+        PRINTED.review,
+        PRINTED.goodbye,
+      ]);
+      expect(requestsOf(demo), 'requests sent').toBe(2);
+      expect(received(world, caller, 'dtmf'), 'keys pressed').toBe(0);
+      expectNoKey(caller.lines(), 'no line names a key');
+    },
+  );
 });
