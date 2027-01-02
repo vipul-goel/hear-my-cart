@@ -5,6 +5,7 @@ Records of checks that a person observes, and references to the test runs of aut
 | File | What it is |
 |---|---|
 | [first-live-call.md](first-live-call.md) | The checks of the first live call. Filled in place. |
+| [T17-demo-calls-31-december.md](T17-demo-calls-31-december.md) | The first two calls with the conversation, 31 December 2026, build `6221566`. Blocked: not a complete run of T17. |
 | [latency.md](latency.md) | The ten-call latency sheet. Filled in place. |
 | [templates/](templates/) | One empty template for each of T01 to T18, and one for participant sessions. |
 

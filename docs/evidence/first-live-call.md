@@ -86,13 +86,13 @@ Texts (a) to (e), the bullet after them and the columns "How it can be seen with
 
 | Item | Value |
 |---|---|
-| Overall result (pass, fail or blocked) | Pass for all nine first live-call checks, with the limits written beside them. Not part of these checks and still open: a request sent on a phone call, whether the end of a question is reported by itself when another sentence follows it, recognition of the catalog words, and the maximum duration of a call |
+| Overall result (pass, fail or blocked) | Pass for all nine first live-call checks, with the limits written beside them. Not part of these checks and still open: recognition of the catalog words, and the maximum duration of a call. A request sent on a phone call, and whether the end of a question is reported by itself when another sentence follows it, are in the [record of the calls of 31 December 2026](T17-demo-calls-31-december.md) |
 
 ## Follow-up
 
 | # | Follow-up | Owner |
 |---|---|---|
-| 1 | Make one call with the whole conversation and see a request sent to the simulated cashier, by voice | The project owner |
-| 2 | See on that call whether the end of a question is reported by itself | The developer, from the log |
+| 1 | Closed: make one call with the whole conversation and see a request sent to the simulated cashier, by voice. Done on 31 December 2026 with build `6221566` ([record](T17-demo-calls-31-december.md)) | The project owner |
+| 2 | Closed: see on that call whether the end of a question is reported by itself. It was, six times out of six on two calls, worked out from the times in the log ([record](T17-demo-calls-31-december.md#the-end-of-the-question)) | The developer, from the log |
 | 3 | Closed: a message was read again after a key press although it had played in full (B and C). Fixed. The `interrupt` for the key had come after the new reading was sent and was counted against it. That order came three times on G, with `event`. The last new reading there played to its end and was not read again; the next key cut off the first two before their end. On D to F no key was pressed over a message | The developer |
 | 4 | Closed: the answer on call A was dropped when the caller spoke during the wait. Fixed. The answer was heard on D (observer) and played on E and F (log), and on G until a key cut it off; the caller did not speak during the wait on these calls, so the repair itself was not seen on a call | The developer |
