@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  HOW_TO_ANSWER,
   MODES,
   NOTHING_DONE,
+  UNSUPPORTED,
   after,
   callOn,
   expectAnswer,
@@ -11,6 +13,7 @@ import {
   heardOut,
   readbackOf,
   waits,
+  type OpenCall,
 } from './call-open-support.js';
 import {
   BILLS,
@@ -21,11 +24,13 @@ import {
   labelOf,
   proposing,
   reply,
+  skuOf,
   total,
+  type ItemName,
   type Proposed,
 } from './open-support.js';
 import { names } from '../queries/spoken.js';
-import { PLAIN_QUESTIONS, QUESTION_KINDS } from './question-sentences.js';
+import { PLAIN_QUESTIONS, QUESTION_KINDS, type QuestionSentence } from './question-sentences.js';
 
 /*
  * Questions on a whole call. What the caller hears is one answer, from the bill as the line is
@@ -111,7 +116,54 @@ describe.each(MODES)('[F02][T03] three plain sentences on a %s call', (mode) => 
   });
 });
 
-describe.each(QUESTION_KINDS)('[T03] questions on a call: %s', (_kind, sentences) => {
+/** The one kind of question with nothing to tell: the call offers to ask the cashier instead. */
+const NO_ANSWER = 'what the data cannot tell';
+
+/** The question of the offer: about the item that the sentence names, or about none. */
+const offerAbout = (item: ItemName | undefined): string =>
+  item === undefined
+    ? 'Ask the cashier a question about an item?'
+    : `Ask the cashier about the ${labelOf(item)}?`;
+
+/**
+ * The line just heard is the short answer and, in the same message, an offer to ask the cashier, which
+ * waits. Nobody asked for it, so a yes before it was heard out sends nothing, one after it sends
+ * exactly this request, and a second one nothing more. The harness shows what was sent: a request for
+ * the cashier is no change of the bill, and `drafted` does not count it.
+ */
+async function expectOfferThatOnlyAYesSends(
+  call: OpenCall,
+  sentence: QuestionSentence,
+  line: string,
+): Promise<void> {
+  const [item, ...others] = sentence.asks.flatMap(({ items = [] }) => items);
+  expect(others, 'a sentence names one item at most').toEqual([]);
+  const question = offerAbout(item);
+  expect(line).toBe(`I don't have that information. ${question}${HOW_TO_ANSWER}`);
+  expectReading(call, line);
+  const { requests, register } = call.h.fakes;
+  expect(requests.sent(), 'nothing is sent by asking').toEqual([]);
+
+  const again = await call.say('Yes.', UNSUPPORTED);
+  expect(call.done(), 'a yes before it was heard out').toEqual(NOTHING_DONE);
+  expect(requests.sent()).toEqual([]);
+  expect(again.at(-1)).toContain(question);
+
+  await heardOut(call);
+  expect(call.done(), 'hearing it out').toEqual(NOTHING_DONE);
+  await call.say('Yes.');
+  const about = item === undefined ? null : register.line(skuOf(item))?.lineId;
+  const [request, ...more] = requests.sent();
+  expect(more).toEqual([]);
+  expect(request).toMatchObject({ kind: 'topic', topic: 'itemQuestion' });
+  expect(request !== undefined && 'lineId' in request ? request.lineId : null).toBe(about);
+
+  await call.say('Yes.', UNSUPPORTED);
+  expect(requests.sent(), 'a second yes').toHaveLength(1);
+  expect(call.done()).toEqual({ ...NOTHING_DONE, sent: 1 });
+}
+
+describe.each(QUESTION_KINDS)('[T03] questions on a call: %s', (kind, sentences) => {
   const cases = sentences.map((sentence) => [sentence.words, sentence] as const);
 
   it.each(cases)('[F02] "%s" is answered, and nothing is done', async (words, sentence) => {
@@ -120,6 +172,10 @@ describe.each(QUESTION_KINDS)('[T03] questions on a call: %s', (_kind, sentences
     expect(heard).toHaveLength(1);
     expectAnswer(sentence, heard.join(' '));
     expect(call.done()).toEqual(NOTHING_DONE);
+    if (kind === NO_ANSWER) {
+      await expectOfferThatOnlyAYesSends(call, sentence, heard.join(' '));
+      return;
+    }
     expect(waits(call)).toBe(false);
     // A yes afterwards finds nothing to answer.
     await call.say('Yes.', () => ({ kind: 'intent', intent: { kind: 'unsupported' } }));
