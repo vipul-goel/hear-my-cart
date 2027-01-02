@@ -10,6 +10,7 @@ import {
   type LineId,
   type Quantity,
   type Version,
+  VersionSchema,
 } from '@hear-my-cart/contracts';
 import { activeLineFor } from '@hear-my-cart/domain/basket';
 import type { BasketScope } from '@hear-my-cart/domain/effects';
@@ -76,12 +77,15 @@ import type { RequestServiceRefusal } from '../ports.js';
  *   still pending for the earlier draft, which no key could send.
  *
  * What a consent is bound to
- * - Every draft's facts state one number, which the consent for it must name: the version of its line,
- *   or `NO_LINE_TARGET_VERSION` for a draft about no line.
+ * - Every draft's facts state one number, which the consent for it must name: the version of its line;
+ *   for an addition, one more than the number of lines the bill has ever had of the item, removed
+ *   ones included (`additionTarget`); `NO_LINE_TARGET_VERSION` for a topic about no line.
  * - `targetVersion` gives that number as it is now, from the register: another one once the line
- *   changed, and none once there is nothing left to consent to, as when the item of an addition has
- *   come on the bill. While the register cannot be read there is none for any draft, a topic alone
- *   included, so no consent counts then.
+ *   changed, and none once there is nothing left to consent to, as while the item of an addition is
+ *   on the bill. An item that came on the bill after its addition was read back, and was taken off
+ *   again, has one more line than it had: the number is another one, so the consent for what was read
+ *   back no longer counts. While the register cannot be read there is none for any draft, a topic
+ *   alone included, so no consent counts then.
  *
  * When a draft stops being current
  * - It was discarded, or replaced by a new draft.
@@ -185,11 +189,31 @@ function lineTopicDraftFacts(view: BasketFacts, draft: Draft): LineTopicDraftFac
   return line === null ? null : Object.freeze({ draft, line, targetVersion: draft.lineVersion });
 }
 
-function additionFacts(view: BasketFacts, draft: Draft): AddItemDraftFacts | null {
-  if (!isAddition(draft) || view.store === null) return null;
+function additionFacts(
+  view: BasketFacts,
+  draft: Draft,
+  targetVersion: Version | null,
+): AddItemDraftFacts | null {
+  if (!isAddition(draft) || view.store === null || targetVersion === null) return null;
   const storeItem = storeItemIn(view.store, draft);
   if (storeItem === null || lineOfItem(view, draft) !== null) return null;
-  return Object.freeze({ draft, storeItem, targetVersion: NO_LINE_TARGET_VERSION });
+  return Object.freeze({ draft, storeItem, targetVersion });
+}
+
+/**
+ * The number a consent for an addition of this item must name, by the register's lines: one more than
+ * the number of lines the bill has ever had of the item, so `NO_LINE_TARGET_VERSION` for an item that
+ * was never on it. Null while the item is on the bill: there is nothing to add then. A line that came
+ * and went since a draft was made leaves another number than the draft's.
+ */
+function additionTarget(
+  lines: readonly (ItemKey & { readonly quantity: number })[],
+  item: ItemKey,
+): Version | null {
+  const ever = lines.filter((line) => isOfItem(line, item));
+  if (ever.some((line) => line.quantity > 0)) return null;
+  const target = VersionSchema.safeParse(NO_LINE_TARGET_VERSION + ever.length);
+  return target.success ? target.data : null;
 }
 
 function plainTopicFacts(draft: Draft): PlainTopicDraftFacts | null {
@@ -415,10 +439,19 @@ export const createDraftFacade: CreateDraftFacade = (deps: DraftFacadeDeps): Dra
     const { scope, view } = ground.value;
     if (view.store === null) return err('unavailable');
     if (!agreesOnItem(scope, view, { sku, variant })) return err('unavailable');
+    // The number is read once the book has taken the draft, from the register the book read.
+    const targetOf = (): Version | null => {
+      try {
+        const snapshot = source.snapshot(scope);
+        return snapshot === null ? null : additionTarget(snapshot.basket.lines, { sku, variant });
+      } catch {
+        return null;
+      }
+    };
     return made(
       scope,
       () => requests.draftItem(scope, { kind: 'addItem', sku, variant, quantity }),
-      (draft) => additionFacts(view, draft),
+      (draft) => additionFacts(view, draft, targetOf()),
     );
   };
 
@@ -463,8 +496,7 @@ export const createDraftFacade: CreateDraftFacade = (deps: DraftFacadeDeps): Dra
     if (snapshot === null) return null;
     if (isPlainTopic(draft)) return NO_LINE_TARGET_VERSION;
     if (isLineBound(draft)) return versionOnBill(snapshot.basket.lines, draft.lineId);
-    const line = activeLineFor(snapshot.basket, draft.sku, draft.variant);
-    return line === null ? NO_LINE_TARGET_VERSION : null;
+    return additionTarget(snapshot.basket.lines, draft);
   };
 
   return Object.freeze({

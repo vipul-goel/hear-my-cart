@@ -4,6 +4,7 @@ import type {
   LineId,
   ReadingLevel,
   Request,
+  RequestTopic,
   Version,
 } from '@hear-my-cart/contracts';
 import type { Result } from '@hear-my-cart/domain/kernel';
@@ -11,12 +12,15 @@ import type { Proposal } from '@hear-my-cart/domain/requests';
 
 import type {
   BasketView,
+  DraftFacts,
   DraftRefusal,
+  ItemKey,
   LineDraftFacts,
   OpenQuestion,
   Question,
   SoloSignal,
   SpokenItem,
+  TopicToRaise,
   VoiceFacades,
 } from '../../services/facade.js';
 import type {
@@ -203,6 +207,24 @@ export interface ProposedChange {
 }
 
 /**
+ * What else can be read back for the cashier, beside a change of a line: an item of the store to be
+ * added to the bill, or a topic. It holds nothing of what the caller said: the item is the catalog's,
+ * the count is 1 to 99, and the topic is one of the fixed list.
+ */
+export type CashierAsk =
+  | { readonly kind: 'addition'; readonly item: ItemKey; readonly quantity: number }
+  | { readonly kind: 'topic'; readonly topic: TopicToRaise };
+
+/**
+ * Why a confirmation that the call opened by itself (an offer, `DraftDialog.offer`) is dropped:
+ * - `silence`: the caller said nothing for the offer's time after its message was played. The call
+ *   says "All right, nothing was sent.";
+ * - `words`: the caller said something that is no yes and no no to it. Nothing is said about it, and
+ *   the words are answered as if nothing had waited.
+ */
+export type OfferDropped = 'silence' | 'words';
+
+/**
  * The coalescing key of every announcement about one register write to one line: an alert, a
  * watch and a request outcome about the same change share it, so the call speaks once.
  */
@@ -254,7 +276,8 @@ export const RESOLVE_REFUSALS = [
  * - `unsupported`: not something the call can do; no fact is invented. While a confirmation waits
  *   whose question follows, the line names no key (`refusalText`).
  * - `notOnBill`: the item named is not on the bill.
- * - `quantityOutOfRange`: the quantity, or the target a relative change gives, is outside 0 to 99.
+ * - `quantityOutOfRange`: the quantity, or the target a relative change gives, is outside 0 to 99,
+ *   or the number of an item to be added is outside 1 to 99 (the resolution's `toAdd`).
  * - `noChange`: the line already has that quantity.
  * - `unavailable`: the basket's facts cannot be given now, so nothing can be checked.
  * - `notAllHeard`: the length limit cut the words, or the redaction took something out of them.
@@ -266,23 +289,34 @@ export const RESOLVE_REFUSALS = [
 export type ResolveRefusal = (typeof RESOLVE_REFUSALS)[number];
 
 /**
- * Why the call gives the recovery prompt: the intent provider's failure, or a second consecutive
- * clarification on the same task. From the second failure in a row on it is followed by the keypad
+ * Why the call gives the recovery prompt: the intent provider's failure, a second consecutive
+ * clarification on the same task, or words in which the provider found no sense (`notUnderstood`),
+ * which is no failure of the provider. From the second failure in a row on it is followed by the keypad
  * options. While a confirmation is pending, the question of that confirmation is read again after it,
  * or, once the gate has given up on that question (`Confirmation.gaveUp`), it says from the second
  * failure in a row on how to hear the question again and how to say no.
  */
-export type RecoveryReason = IntentFailure | 'clarificationLimit';
+export type RecoveryReason = IntentFailure | 'clarificationLimit' | 'notUnderstood';
 
 /**
  * A request of the same sentence that the call does not take up now. It is named, so that the caller
  * can ask for it again.
  */
 export interface LeftRequest {
-  /** Null when the words do not say what is asked for: "and do something about the tea". */
-  readonly what: 'quantity' | 'remove' | 'price' | 'discount' | null;
+  /**
+   * Null when the words do not say what is asked for: "and do something about the tea". `add` is an
+   * item of the store to be added, and `cashier` a topic for the cashier, with its item when it has
+   * one.
+   */
+  readonly what: 'quantity' | 'remove' | 'price' | 'discount' | 'add' | 'cashier' | null;
   /** Null when the words do not say which item is meant. */
   readonly item: SpokenItem | null;
+  /**
+   * The topic of a request for the cashier, one of the fixed list, when the reply named it: each
+   * topic that is left is then named by its own short words, and two of them are told apart. Absent
+   * for every other request, and for a request for the cashier that only the caller's words hold.
+   */
+  readonly topic?: RequestTopic;
 }
 
 /** What else the sentence of a request held. */
@@ -325,6 +359,11 @@ export type Resolution =
       readonly conditional?: true;
       readonly beside?: Beside;
     }
+  /**
+   * An item of the store to be added, or a topic for the cashier, to read back. The caller asked for
+   * it: it has the times and the confirmation of every request.
+   */
+  | { readonly kind: 'cashier'; readonly asked: CashierAsk; readonly beside?: Beside }
   | { readonly kind: 'watch'; readonly lineId: LineId }
   | { readonly kind: 'stopWatch' }
   /** Alerts on or off. When a request names neither kind, the alerts dialog decides. */
@@ -336,11 +375,16 @@ export type Resolution =
   /** The caller is done with the call's questions. It never means payment. */
   | { readonly kind: 'finish' }
   | { readonly kind: 'clarify'; readonly question: ClarifyQuestion; readonly beside?: Beside }
-  /** The item is set when the words name it, for example for `notOnBill`. */
+  /**
+   * The item is set when the words name it, for example for `notOnBill`. `toAdd` is set with
+   * `quantityOutOfRange` when the number was that of an item to be added: an addition takes one to
+   * ninety-nine, and its line says so.
+   */
   | {
       readonly kind: 'refuse';
       readonly reason: ResolveRefusal;
       readonly item: SpokenItem | null;
+      readonly toAdd?: true;
       readonly beside?: Beside;
     }
   | { readonly kind: 'recover'; readonly reason: RecoveryReason; readonly beside?: Beside }
@@ -366,9 +410,9 @@ export interface Resolver {
   /** Forgets every reference, pending question and clarification count. */
   reset(): void;
   /**
-   * The call answered the caller without the resolver, and that ended the task: a question back
-   * that still waits is forgotten, so the next words are never read as its answer. The latest item
-   * reference stays, as after a resolution that ends a task. Never throws.
+   * The call answered the caller without the resolver, or opened a confirmation, and that ended the
+   * task: a question back that still waits is forgotten, so the next words are never read as its
+   * answer. The latest item reference stays, as after a resolution that ends a task. Never throws.
    */
   endTask?(): void;
   /**
@@ -450,6 +494,27 @@ export interface DraftDialog {
    * (`QuestionAsking`).
    */
   propose(change: ProposedChange, session: FlowSession): Result<LineDraftFacts, DraftRefusal>;
+  /**
+   * The same for an addition and for a topic that the caller asked for (`CashierAsk`): a draft, and its
+   * confirmation, which reads it back. A dialog without it can read neither back.
+   */
+  proposeAsk?(asked: CashierAsk, session: FlowSession): Result<DraftFacts, DraftRefusal>;
+  /**
+   * The one thing the call proposes by itself: a topic for the cashier, after a question whose answer
+   * it does not have. `open` makes the draft and opens its confirmation, whose every reading begins
+   * with the short line that the call does not have the answer. When the draft is refused, nothing is
+   * said, logged as a failure or opened, and a confirmation that waits stays. It is a confirmation of
+   * the consent gate like any other: only a yes or a 1 that the gate counts sends it. `pending` is
+   * true while the gate's pending confirmation is such an offer, and, when `words` are given, only
+   * when they are the words of its reading as it was rendered last. `drop` ends it, and only it: for
+   * any other confirmation, and with nothing pending, it does nothing and gives false. It never
+   * sends, arms or reads anything.
+   */
+  readonly offer?: {
+    open(topic: TopicToRaise, session: FlowSession): boolean;
+    pending(session: FlowSession, words?: string): boolean;
+    drop(why: OfferDropped, session: FlowSession): boolean;
+  };
   /** Opens the confirmation that offers to withdraw a request that is still unapproved. */
   offerWithdrawal(request: Request, session: FlowSession): void;
   /**

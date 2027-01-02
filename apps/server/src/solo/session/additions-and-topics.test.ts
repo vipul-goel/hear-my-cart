@@ -23,8 +23,8 @@ const OK = { ok: true, value: null };
 const ITEM = { sku: 'COF-F', variant: STANDARD_VARIANT };
 const ITEM_PAISE = 26_000;
 
-/** A demo with every item of the list on its bill. */
-async function openDemo() {
+/** A demo with every item of the list on its bill, or only the first ones. */
+async function openDemo(scanned = SOLO_SCANS.length) {
   const { deps, scheduler, capture } = serviceDeps();
   const asked: SoloAction[] = [];
   const given: SimulatedCashierDeps[] = [];
@@ -52,7 +52,7 @@ async function openDemo() {
   const messages: CallMessage[] = [];
   demo.onMessage((message) => messages.push(message));
   const settle = (): Promise<void> => scheduler.advanceByAsync(0);
-  for (let count = 0; count < SOLO_SCANS.length; count += 1) {
+  for (let count = 0; count < scanned; count += 1) {
     expect(demo.signal('scanNext')).toEqual(OK);
     await settle();
   }
@@ -62,7 +62,7 @@ async function openDemo() {
     if (!view.available) throw new Error(`expected the bill, not ${view.reason}`);
     return view;
   };
-  expect(facts().totalPaise).toBe(SAMPLE_PAISE);
+  if (scanned === SOLO_SCANS.length) expect(facts().totalPaise).toBe(SAMPLE_PAISE);
 
   const sent = (made: { readonly ok: boolean; readonly value?: DraftFacts }): Request => {
     if (made.value === undefined) throw new Error('expected a draft');
@@ -70,6 +70,8 @@ async function openDemo() {
     if (!submitted.ok) throw new Error(`expected a request, not ${submitted.error}`);
     return submitted.value;
   };
+  const add = (quantity: number, sku: string = ITEM.sku): Request =>
+    sent(demo.draft.createAddition({ ...ITEM, sku }, quantity));
   return {
     demo,
     facts,
@@ -77,7 +79,31 @@ async function openDemo() {
     authority: cashierDeps.authority,
     /** The types of all that the simulated cashier asked of the register since the scans. */
     asked: () => asked.map(({ type }) => type),
-    add: (quantity: number): Request => sent(demo.draft.createAddition(ITEM, quantity)),
+    add,
+    /** The items that the simulated cashier has scanned since the first ones, in order. */
+    scanned: (): string[] =>
+      asked.flatMap((action) => (action.type === 'Scan' ? [action.sku] : [])),
+    /** An addition that the simulated cashier has approved and that is on the bill. */
+    async added(quantity: number, sku: string): Promise<void> {
+      add(quantity, sku);
+      expect(demo.signal('advance')).toEqual(OK);
+      await settle();
+      expect(demo.request.latest()).toMatchObject({ status: 'VERIFIED', origin: 'COMMAND' });
+    },
+    /** Signals the next scan until nothing is left to scan, as a call does; how many scans there were. */
+    async scanToTheEnd(): Promise<number> {
+      for (let signals = 0; signals <= SOLO_SCANS.length; signals += 1) {
+        const answer = demo.signal('scanNext');
+        if (!answer.ok) {
+          expect(answer.error).toBe('allScanned');
+          return signals;
+        }
+        await settle();
+      }
+      throw new Error('the list did not come to its end');
+    },
+    /** Each item on the bill, in the order of its lines, and how many of it. */
+    bill: () => facts().lines.map(({ item, quantity }) => [item.sku, quantity]),
     raise: (topic: TopicToRaise): Request => sent(demo.draft.createTopic(topic)),
     quantityOf: (sku: string): number =>
       facts().lines.find(({ item }) => item.sku === sku)?.quantity ?? 0,
@@ -163,6 +189,134 @@ describe('[F06] an addition in a solo demo', () => {
     await demo.settle();
     expect(await scan()).toEqual(notAllowed);
     expect(demo.quantityOf(ITEM.sku)).toBe(1);
+  });
+});
+
+describe('[T02] an item added by a request while the simulated cashier still has it to scan', () => {
+  const COFFEE = 'COF-I';
+  const RICE = 'RIC';
+  const BREAD = 'BRD';
+  /** The sample bill, in the order of its lines when nothing but the list was scanned. */
+  const SAMPLE = [
+    [COFFEE, 2],
+    [RICE, 1],
+    [BREAD, 1],
+    [TEA, 1],
+  ];
+  const sorted = (bill: readonly (string | number)[][]) =>
+    [...bill].sort(([a = ''], [b = '']) => String(a).localeCompare(String(b)));
+  const expectTheSample = (demo: Demo): void => {
+    expect(sorted(demo.bill())).toEqual(sorted(SAMPLE));
+    expect(demo.facts().totalPaise).toBe(SAMPLE_PAISE);
+    expect(demo.problems()).toEqual([]);
+  };
+
+  it('[T02] with no request the list is scanned whole, in its order, to the sample bill', async () => {
+    const demo = await openDemo(0);
+    expect(await demo.scanToTheEnd()).toBe(SOLO_SCANS.length);
+    expect(demo.scanned()).toEqual(SOLO_SCANS);
+    expect(demo.bill()).toEqual(SAMPLE);
+    expectTheSample(demo);
+  });
+
+  it.each([0, 1, 2, 3, 4])(
+    '[T02] a tea after %i scans, before its own: there is one tea at the end, and every other item was scanned in its order',
+    async (before) => {
+      const demo = await openDemo(before);
+      await demo.added(1, TEA);
+      expect(demo.quantityOf(TEA)).toBe(1);
+      await demo.scanToTheEnd();
+      expect(demo.scanned()).toEqual(SOLO_SCANS.slice(before, -1));
+      expectTheSample(demo);
+      expect(demo.demo.signal('reviewTotal')).toEqual(OK);
+      await demo.settle();
+      expect(demo.facts()).toMatchObject({ state: 'READY', totalPaise: SAMPLE_PAISE });
+    },
+  );
+
+  it('[T02] when its scan was the last one to come, the checkout can be marked ready at once', async () => {
+    const demo = await openDemo(4);
+    expect(demo.demo.signal('reviewTotal')).toEqual(refused('stillScanning'));
+    await demo.added(1, TEA);
+    expect(demo.demo.signal('reviewTotal')).toEqual(OK);
+    await demo.settle();
+    expect(demo.facts()).toMatchObject({ state: 'READY', totalPaise: SAMPLE_PAISE });
+    expect(demo.scanned()).toEqual([]);
+  });
+
+  it('[T02] an item that the list scans twice: one unit added leaves out one of its scans, two units both', async () => {
+    const one = await openDemo(0);
+    await one.added(1, COFFEE);
+    await one.scanToTheEnd();
+    expect(one.scanned()).toEqual([RICE, COFFEE, BREAD, TEA]);
+    expectTheSample(one);
+
+    const two = await openDemo(0);
+    await two.added(2, COFFEE);
+    await two.scanToTheEnd();
+    expect(two.scanned()).toEqual([RICE, BREAD, TEA]);
+    expectTheSample(two);
+  });
+
+  it('[T02] more units than the list still has scans of: they stay on the bill, and no scan of another item is left out', async () => {
+    const demo = await openDemo(1);
+    await demo.added(3, TEA);
+    await demo.scanToTheEnd();
+    expect(demo.scanned()).toEqual(SOLO_SCANS.slice(1, -1));
+    expect(demo.quantityOf(TEA)).toBe(3);
+    expect(demo.quantityOf(COFFEE)).toBe(2);
+  });
+
+  it('[T02] an item that the list does not have: added, and every scan of the list follows', async () => {
+    const demo = await openDemo(2);
+    await demo.added(1, ITEM.sku);
+    await demo.scanToTheEnd();
+    expect(demo.scanned()).toEqual(SOLO_SCANS.slice(2));
+    expect(demo.facts().totalPaise).toBe(SAMPLE_PAISE + ITEM_PAISE);
+  });
+
+  it('[T02] once an item was scanned it is no addition any more, and the rest of the list is scanned as it is', async () => {
+    const demo = await openDemo(1);
+    expect(demo.demo.draft.createAddition({ ...ITEM, sku: COFFEE }, 1)).toEqual(
+      refused('itemOnBill'),
+    );
+    await demo.scanToTheEnd();
+    expect(demo.scanned()).toEqual(SOLO_SCANS.slice(1));
+    expectTheSample(demo);
+  });
+
+  it('[T02] two additions, one after the other: each leaves out a scan of its own item', async () => {
+    const demo = await openDemo(0);
+    await demo.added(1, TEA);
+    await demo.added(1, BREAD);
+    await demo.scanToTheEnd();
+    expect(demo.scanned()).toEqual([COFFEE, RICE, COFFEE]);
+    expectTheSample(demo);
+  });
+
+  it('[T02] one that the caller withdrew, or that is only received, leaves out nothing', async () => {
+    const demo = await openDemo(2);
+    const { requestId } = demo.add(1, TEA);
+    await demo.receive();
+    expect(demo.demo.signal('scanNext')).toEqual(refused('requestOpen'));
+    const version = demo.demo.request.latest()?.version;
+    if (version === undefined) throw new Error('expected a request');
+    expect(
+      await demo.demo.request.withdraw(consentToWithdraw(CALL, requestId, version)),
+    ).toMatchObject({ ok: true, value: { status: 'WITHDRAWN' } });
+    await demo.scanToTheEnd();
+    expect(demo.scanned()).toEqual(SOLO_SCANS.slice(2));
+    expectTheSample(demo);
+  });
+
+  it('[T02] a topic leaves out nothing, also one about an item that is still to be scanned again', async () => {
+    const demo = await openDemo(2);
+    demo.raise({ topic: 'itemQuestion', lineId: demo.lineOf(COFFEE) });
+    expect(demo.demo.signal('advance')).toEqual(OK);
+    await demo.settle();
+    await demo.scanToTheEnd();
+    expect(demo.scanned()).toEqual(SOLO_SCANS.slice(2));
+    expectTheSample(demo);
   });
 });
 

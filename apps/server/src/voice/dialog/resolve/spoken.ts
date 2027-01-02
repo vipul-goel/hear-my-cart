@@ -191,7 +191,9 @@ function quantityOnBill(
  *   given, "I can't help with that. Say help to hear what you can ask."; from the second on "I can't
  *   help with that. Press 0 for help."; while a confirmation waits, "I can't help with that." alone;
  * - not on the bill: "Filter coffee is not on the bill.", said only while the view shows that;
- * - out of range: "A quantity must be from zero to ninety-nine. Nothing was sent.";
+ * - out of range: "A quantity must be from zero to ninety-nine. Nothing was sent.", and for the
+ *   number of an item to be added (`toAdd`), which cannot be zero, "A quantity to add must be from
+ *   one to ninety-nine. Nothing was sent.";
  * - no change: "Nothing was sent. The bill shows two packets of instant coffee.", the quantity as
  *   the view shows it now, with no claim that it is what the caller asked for;
  * - no facts: "I cannot check the bill right now.";
@@ -211,6 +213,7 @@ export function refusalText(
   item: SpokenItem | null,
   form: FailureForm = 'later',
   canDo: string | null = null,
+  toAdd = false,
 ): string {
   switch (reason) {
     case 'unsupported':
@@ -226,7 +229,9 @@ export function refusalText(
         : NOTHING_SENT;
     }
     case 'quantityOutOfRange':
-      return `A quantity must be from zero to ninety-nine. ${NOTHING_SENT}`;
+      return toAdd
+        ? `A quantity to add must be from one to ninety-nine. ${NOTHING_SENT}`
+        : `A quantity must be from zero to ninety-nine. ${NOTHING_SENT}`;
     case 'noChange': {
       const onBill = quantityOnBill(view, item);
       return onBill === null ? NOTHING_SENT : `${NOTHING_SENT} The bill shows ${onBill.words}.`;
@@ -308,7 +313,14 @@ export function resolutionText(
     case 'clarify':
       return clarifyText(resolution.question);
     case 'refuse':
-      return refusalText(view, resolution.reason, resolution.item, form, canDo);
+      return refusalText(
+        view,
+        resolution.reason,
+        resolution.item,
+        form,
+        canDo,
+        resolution.toAdd === true,
+      );
     case 'recover':
       return recoveryText(resolution.reason, form, (resolution.beside?.questions.length ?? 0) > 0);
     default:

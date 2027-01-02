@@ -1,4 +1,10 @@
-import { isLineBound, type LineId, type Request } from '@hear-my-cart/contracts';
+import {
+  isAddition,
+  isLineBound,
+  type AddItemRequest,
+  type LineId,
+  type Request,
+} from '@hear-my-cart/contracts';
 import { isPaise, toQuantity } from '@hear-my-cart/domain/money';
 
 import type {
@@ -8,6 +14,7 @@ import type {
   OpenQuestion,
   Question,
 } from '../../../services/facade.js';
+import { lineOfItem, requestedItem } from '../../templates/query/index.js';
 import { openPieces } from '../../templates/query/open.js';
 
 /*
@@ -187,6 +194,38 @@ export function statedByOpen(
 }
 
 /**
+ * What words state that say how a line stands with its price: the line price, or the quantity alone
+ * while the price cannot be given and once the line is off the bill.
+ */
+function statedWithPrice(view: BasketFacts, lineId: LineId): readonly Question[] {
+  const priced = statedFrom(view, { field: 'linePrice', lineId });
+  return priced.length > 0 ? priced : statedFrom(view, { field: 'quantity', lineId });
+}
+
+/**
+ * What the status of an addition states. Once it is verified: the line that the register showed of
+ * the item, and the total, also after a scan by the cashier's own hand. Closed because the bill
+ * showed another number of it: the line that the item has now, and no total. Otherwise nothing.
+ */
+function statedByAddition(request: AddItemRequest, view: BasketFacts): readonly Question[] {
+  if (request.status === 'STALE') {
+    // Words that cannot name the item say nothing of its line either.
+    const item = requestedItem(request, view);
+    const line = item === null ? null : lineOfItem(view, item);
+    return line === null ? NONE : statedWithPrice(view, line.lineId);
+  }
+  const lineId = request.observed?.activeLine?.lineId;
+  const line = lineId === undefined ? undefined : lineIn(view, lineId);
+  if (request.status !== 'VERIFIED' || line === undefined) return NONE;
+  // Taken off the bill and scanned again as another line: that is said, with the quantity now.
+  const again = line.quantity === 0 && lineOnBill(view, line) !== undefined;
+  const said = again
+    ? statedFrom(view, { field: 'quantity', lineId: line.lineId })
+    : statedWithPrice(view, line.lineId);
+  return said.length === 0 && !again ? NONE : [...said, ...statedFrom(view, TOTAL)];
+}
+
+/**
  * The questions about the bill that the status of a request answers, for words that the status
  * template (`requestStatusAnswer` in `templates/query`) gave from this request and this view:
  * - verified: the quantity of the request's line, or the discount on it for a discount review, and
@@ -199,11 +238,15 @@ export function statedByOpen(
  * again as another line, the quantity said is the new line's, stated under the request's own line;
  * when it cannot be said, only the total is stated, where the words give it. None for every other
  * status, for a line the view does not hold, and for an amount the store's data does not back,
- * which the words leave out. None for a request that is bound to no line, an addition or a topic
- * alone: its words state nothing of the bill.
+ * which the words leave out. None for a topic alone, which has no line. An addition states the price
+ * of the line that came with it, which stands for the quantity and the discount too, with the total
+ * whether the cashier approved it or scanned it by hand; closed because of another number, the price
+ * of the line the item has now.
  */
 export function statedByStatus(request: Request | null, view: BasketView): readonly Question[] {
-  if (request === null || !view.available || !isLineBound(request)) return NONE;
+  if (request === null || !view.available) return NONE;
+  if (isAddition(request)) return statedByAddition(request, view);
+  if (!isLineBound(request)) return NONE;
   const { lineId, kind, status } = request;
   const line = lineIn(view, lineId);
   if (line === undefined) return NONE;

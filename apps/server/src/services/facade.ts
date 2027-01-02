@@ -281,10 +281,13 @@ export interface QueryFacade {
  * ------------------------------------------------------------------------------------------ */
 
 /**
- * The target version of every draft that is bound to no line of the bill. Such a draft has nothing
- * whose version could change, and a consent is always bound to a number, so it is always this one.
- * That an addition's item has come on the bill is not told by another number: `targetVersion` is then
- * null.
+ * The target version of a topic that is bound to no line of the bill, and of an addition of an item
+ * that was never on the bill. A topic alone has nothing whose version could change, and a consent is
+ * always bound to a number, so it is always this one. An addition is bound to one more than the number
+ * of lines the bill has ever had of its item, removed ones included: this number for an item that is
+ * new to the bill, and a higher one for an item that was on it before. While the item is on the bill
+ * there is no number (`targetVersion` is null); once it was on the bill and is taken off again, the
+ * number is another one than the draft's, so a consent for what was read back before no longer counts.
  */
 export const NO_LINE_TARGET_VERSION: Version = VersionSchema.parse(1);
 
@@ -292,8 +295,10 @@ export const NO_LINE_TARGET_VERSION: Version = VersionSchema.parse(1);
 interface FactsOf<D> {
   readonly draft: D;
   /**
-   * The line's version for a draft bound to a line, and `NO_LINE_TARGET_VERSION` for every other. A
-   * consent for the draft names it (`Consent.targetVersion`).
+   * The line's version for a draft bound to a line; for an addition, one more than the number of lines
+   * the bill has ever had of the item (`NO_LINE_TARGET_VERSION` for an item new to the bill); and
+   * `NO_LINE_TARGET_VERSION` for a topic alone. A consent for the draft names it
+   * (`Consent.targetVersion`).
    */
   readonly targetVersion: Version;
 }
@@ -389,8 +394,9 @@ export interface DraftFacade {
    * while the register cannot be read.
    * - For a draft bound to a line: the line's version now, or null when the draft or its line no
    *   longer exists.
-   * - For an addition: `NO_LINE_TARGET_VERSION`, or null when the draft no longer exists or the item
-   *   has come on the bill.
+   * - For an addition: one more than the number of lines the bill has ever had of the item, or null
+   *   when the draft no longer exists or the item is on the bill. It is the draft's own number only
+   *   while no line of the item has come on the bill since the draft was made.
    * - For a topic alone: `NO_LINE_TARGET_VERSION` while the draft exists and the register can be read,
    *   otherwise null.
    */
@@ -421,7 +427,8 @@ export interface Consent {
     | { readonly kind: 'withdrawal'; readonly requestId: RequestId };
   /**
    * For a draft, the number its facts state (`DraftFacts.targetVersion`): the target line's version,
-   * or `NO_LINE_TARGET_VERSION` for a draft bound to no line. The request's version for a withdrawal.
+   * the number of an addition, or `NO_LINE_TARGET_VERSION` for a topic bound to no line. The request's
+   * version for a withdrawal.
    */
   readonly targetVersion: Version;
   /** Only `consumed`, the gate's state after the one fresh consent, is accepted. */

@@ -133,7 +133,9 @@ function changedOnBill(item: SpokenItem | null): string {
  * Why no draft was made. The reasons the resolver also gives are said in its words, from the view
  * as it is when they are said:
  * - `notOnBill`: "Instant coffee is not on the bill.", while the view shows that;
- * - `quantityOutOfRange`: "A quantity must be from zero to ninety-nine. Nothing was sent.";
+ * - `quantityOutOfRange`: "A quantity must be from zero to ninety-nine. Nothing was sent.", and for
+ *   an item to be added (`toAdd`) "A quantity to add must be from one to ninety-nine. Nothing was
+ *   sent.";
  * - `noChange`: "Nothing was sent. The bill shows two packets of instant coffee.";
  * - `unavailable`: "I cannot check the bill right now.".
  * The others:
@@ -149,13 +151,14 @@ export function draftRefusalText(
   view: BasketView,
   reason: DraftRefusal,
   item: SpokenItem | null,
+  toAdd = false,
 ): string {
   switch (reason) {
     case 'notOnBill':
     case 'quantityOutOfRange':
     case 'noChange':
     case 'unavailable':
-      return refusalText(view, reason, item);
+      return refusalText(view, reason, item, 'later', null, toAdd);
     case 'requestOpen':
       return `A request is already open. ${STATUS_KEY}`;
     case 'notLinked':

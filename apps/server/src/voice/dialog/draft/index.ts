@@ -1,4 +1,6 @@
 import {
+  isAddition,
+  isLineBound,
   isLineChange,
   type DraftId,
   type LineId,
@@ -10,15 +12,22 @@ import {
 import { err, type Result } from '@hear-my-cart/domain/kernel';
 import type { DraftDiscardReason } from '@hear-my-cart/domain/requests';
 
-import type {
-  BasketNotice,
-  BasketView,
-  CallMessage,
-  DraftRefusal,
-  LineDraftFacts,
-  SpokenItem,
-  SubmitRefusal,
-  WithdrawRefusal,
+import {
+  isLineDraftFacts,
+  type AddItemDraftFacts,
+  type BasketNotice,
+  type BasketView,
+  type CallMessage,
+  type DraftFacts,
+  type DraftRefusal,
+  type ItemKey,
+  type LineDraftFacts,
+  type LineTopicDraftFacts,
+  type PlainTopicDraftFacts,
+  type SpokenItem,
+  type SubmitRefusal,
+  type TopicToRaise,
+  type WithdrawRefusal,
 } from '../../../services/facade.js';
 import {
   MAX_INTERRUPTED_READBACKS,
@@ -41,11 +50,20 @@ import {
   ANSWER_TO_SEND,
   ANSWER_TO_WITHDRAW,
   draftReadback,
+  offeredReadback,
   withdrawOffer,
   type KeysEnding,
+  type WithdrawnKind,
 } from '../../templates/readback/index.js';
 import { statedByRefusal } from '../resolve/index.js';
-import type { CreateDraftDialog, DialogDeps, DraftDialog, ProposedChange } from '../types.js';
+import type {
+  CashierAsk,
+  CreateDraftDialog,
+  DialogDeps,
+  DraftDialog,
+  OfferDropped,
+  ProposedChange,
+} from '../types.js';
 import {
   OFFER_FAILED,
   READBACK_FAILED,
@@ -232,10 +250,7 @@ const TARGET_REFUSALS: ReadonlySet<SubmitRefusal> = new Set<SubmitRefusal>([
 type ProposalKind = ProposedChange['proposal']['kind'];
 
 /** The changes of which one can correct the other: how many of an item are left, none included. */
-const CHANGES_QUANTITY: ReadonlySet<ProposalKind> = new Set<ProposalKind>([
-  'setQuantity',
-  'remove',
-]);
+const CHANGES_QUANTITY: ReadonlySet<string> = new Set<ProposalKind>(['setQuantity', 'remove']);
 
 /** What the dialog knows of the readings of a draft's readback. */
 interface DraftReadings {
@@ -288,11 +303,27 @@ const nothingAnswered = (): Asking => ({ failed: 0, keysAsked: false, forHeldOne
 interface DraftRecord {
   readonly kind: 'draft';
   readonly draftId: DraftId;
-  readonly lineId: LineId;
-  readonly lineVersion: Version;
-  readonly item: SpokenItem;
-  /** What it asks for: another quantity, the removal, or a review of the price or the discount. */
-  readonly asks: ProposalKind;
+  /** The line the draft is bound to; null for an addition and for a topic about no line. */
+  readonly lineId: LineId | null;
+  readonly lineVersion: Version | null;
+  /** The item it names: of its line, or of the store for an addition; null for a topic alone. */
+  readonly item: SpokenItem | null;
+  /**
+   * What it asks for: another quantity, the removal, a review of the price or the discount, an item
+   * of the store to be added, or a topic for the cashier.
+   */
+  readonly asks: ProposalKind | 'addItem' | 'topic';
+  /** The item of the store that an addition is to add; null for every other draft. */
+  readonly added: ItemKey | null;
+  /**
+   * True for the one draft that the call made by itself: a topic offered after a question whose
+   * answer it does not have. Only such a record can be dropped (`DraftDialog.offer`).
+   */
+  readonly offered: boolean;
+  /** Why an offer was dropped, from the moment the gate is asked to end it; null otherwise. */
+  dropped: OfferDropped | null;
+  /** The words of the reading of an offer that was rendered last; null before the first. */
+  read: string | null;
   readonly readings: DraftReadings;
   readonly asking: Asking;
 }
@@ -303,6 +334,8 @@ interface WithdrawalRecord {
   readonly requestId: RequestId;
   readonly version: Version;
   readonly item: SpokenItem | null;
+  /** What the request is, for the words of the offer. */
+  readonly words: WithdrawnKind;
   readonly asking: Asking;
 }
 
@@ -322,12 +355,26 @@ interface GoneLine {
   replaced: boolean;
 }
 
+const sameItem = (one: ItemKey, other: ItemKey): boolean =>
+  one.sku === other.sku && one.variant === other.variant;
+
+/**
+ * What the call says when an offer of its own ends by itself, word for word: after the caller's
+ * silence, when its time is up, and when its item has changed on the bill. It states no fact of the
+ * bill, and names no request to ask for again, since the caller asked for none.
+ */
+export const OFFER_LAPSED = 'All right, nothing was sent.';
+
 /**
  * True when a new request corrects the one that waited, or asks for the same once more: both are
  * about the same line of the bill, and both change its quantity or remove it, or both ask for the
  * same kind of review. It is told by the two drafts, never by the caller's words.
  */
 function corrects(next: DraftRecord, gone: DraftRecord): boolean {
+  // Bound to no line: an addition corrects an addition of the same item, and a topic corrects none.
+  if (next.lineId === null || gone.lineId === null) {
+    return next.added !== null && gone.added !== null && sameItem(next.added, gone.added);
+  }
   if (next.lineId !== gone.lineId) return false;
   return (
     next.asks === gone.asks || (CHANGES_QUANTITY.has(next.asks) && CHANGES_QUANTITY.has(gone.asks))
@@ -620,6 +667,8 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     const gone = pendingRecord();
     const nothing = (): void => undefined;
     if (next.kind !== 'draft' || gone?.kind !== 'draft' || corrects(next, gone)) return nothing;
+    // An offer of the call's own was asked for by nobody: nothing says that it is gone.
+    if (gone.offered) return nothing;
     const line: GoneLine = { gone, replaced: false };
     let id: UtteranceId | undefined;
     try {
@@ -823,7 +872,35 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     const reason = result.error;
     log({ event: 'requestSendRefused', reason }, 'a request was not sent');
     discard(record.draftId, TARGET_REFUSALS.has(reason) ? 'targetChanged' : 'cancelled');
+    if (record.added !== null && TARGET_REFUSALS.has(reason)) {
+      sayOvertaken(session, record, () => submitRefusalText(reason, record.item));
+      return;
+    }
     say(session, () => submitRefusalText(reason, record.item));
+  };
+
+  /**
+   * An addition whose item has come on the bill since it was read back: nothing was sent, and the
+   * line says what the bill shows of that item as it is sent ("Nothing was sent. The bill shows one
+   * packet of filter coffee."), with what those words state of the bill. While the view does not show
+   * the item on the bill (it was taken off again, or the bill cannot be checked), it says `otherwise`.
+   */
+  const sayOvertaken = (
+    session: FlowSession,
+    record: DraftRecord,
+    otherwise: () => string,
+  ): void => {
+    let shown: BasketView = NO_VIEW;
+    let onBill = false;
+    say(
+      session,
+      () => {
+        shown = viewNow() ?? NO_VIEW;
+        onBill = statedByRefusal(shown, 'noChange', record.item).length > 0;
+        return onBill ? draftRefusalText(shown, 'noChange', record.item) : otherwise();
+      },
+      { states: () => (onBill ? statedByRefusal(shown, 'noChange', record.item) : []) },
+    );
   };
 
   /**
@@ -889,8 +966,26 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         // ends it with the call or the lane.
         break;
     }
+    // An offer of the call's own that was dropped: after the caller's silence the call says so in
+    // one short line, and after other words of the caller it says nothing about it.
+    if (reason === 'cancelled' && record.dropped !== null) {
+      if (record.dropped === 'silence') say(session, () => OFFER_LAPSED);
+      return;
+    }
+    // The caller asked for no request and no change, so an offer whose time is up, or whose item has
+    // changed on the bill, ends in that same line and no other: it names no request to ask for again,
+    // and the change of the item is the reading's to tell.
+    if (record.offered && (reason === 'expired' || reason === 'targetChanged')) {
+      // One that ended as the gate was asked to open it was never read: nothing is said of it.
+      if (opening?.record !== record) say(session, () => OFFER_LAPSED);
+      return;
+    }
     const words = draftEndedText(reason, record.item);
     if (words === null) return;
+    if (reason === 'targetChanged' && record.added !== null) {
+      sayOvertaken(session, record, () => words);
+      return;
+    }
     if (reason !== 'cancelled') {
       say(session, () => words);
       return;
@@ -918,18 +1013,32 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   const onNotice = (notice: BasketNotice): void => {
     const record = pendingRecord();
     if (record?.kind !== 'draft') return;
+    const { lineId, added } = record;
     if (notice.kind === 'applied') {
       const { event } = notice;
-      if (event.kind === 'lineChanged' && event.payload.after.lineId === record.lineId) {
-        endPending('targetChanged');
-      }
+      if (event.kind !== 'lineChanged') return;
+      const { after } = event.payload;
+      // The target line changed, or the item of an addition has come on the bill.
+      const overtaken =
+        lineId !== null
+          ? after.lineId === lineId
+          : added !== null && after.quantity > 0 && sameItem(after, added);
+      if (overtaken) endPending('targetChanged');
       return;
     }
     // A view made whole again holds no history of what changed while it was not: the target line
-    // is compared as it stands, on the bill at the version that was read back.
+    // is compared as it stands, on the bill at the version that was read back, and the item of an
+    // addition by whether the bill shows it now. A line of that item that came and went meanwhile is
+    // the gate's to find, by the draft's number, at the yes. A topic alone is bound to nothing.
     const { view } = notice;
     if (!view.available) return;
-    const line = view.lines.find((candidate) => candidate.lineId === record.lineId);
+    if (lineId === null) {
+      if (added === null) return;
+      const shown = view.lines.some((line) => line.quantity > 0 && sameItem(line.item, added));
+      if (shown) endPending('targetChanged');
+      return;
+    }
+    const line = view.lines.find((candidate) => candidate.lineId === lineId);
     if (line?.version !== record.lineVersion) endPending('targetChanged');
   };
 
@@ -996,12 +1105,19 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   const draftReadbackNow = (
     session: FlowSession,
     record: DraftRecord,
-    facts: LineDraftFacts,
+    facts: DraftFacts,
   ): string => {
     readbackSent(record);
     const view = viewNow();
     if (view === null || !view.available || !keeps(record)) return '';
-    const words = draftReadback(facts, endingOf(session, record, ANSWER_TO_SEND));
+    const ending = endingOf(session, record, ANSWER_TO_SEND);
+    // An offer of the call's own has the short line before its question in every reading. The
+    // readback of an addition states the list price only while the store's list can be read.
+    const words =
+      record.offered && !isLineDraftFacts(facts) && !('storeItem' in facts)
+        ? offeredReadback(facts, ending)
+        : draftReadback(facts, ending, view.store !== null);
+    if (record.offered) record.read = words === '' ? record.read : words;
     if (words !== '') {
       record.readings.withheldAt = null;
       record.readings.withheldUncounted = false;
@@ -1103,6 +1219,10 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       lineVersion,
       item: facts.line.item,
       asks: change.proposal.kind,
+      added: null,
+      offered: false,
+      dropped: null,
+      read: null,
       readings: { withheldAt: null, withheldUncounted: false },
       asking: nothingAnswered(),
     };
@@ -1139,6 +1259,152 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     return err('unavailable');
   };
 
+  /** The catalog's item for a key of the store, from the view now; null when it cannot say. */
+  const storeItemOf = (item: ItemKey): SpokenItem | null => {
+    const view = viewNow();
+    if (view === null || !view.available) return null;
+    return view.catalog.find((candidate) => sameItem(candidate, item)) ?? null;
+  };
+
+  /**
+   * A draft of an addition or of a topic, and its confirmation, which reads it back: as `propose`,
+   * with the draft facade's own ways to make the two. `offered` is true for the topic that the call
+   * proposes by itself: when that draft is refused or cannot be read back, nothing is said of it and
+   * no failure is logged, since nobody asked for it.
+   */
+  const proposeAsk = (
+    asked: CashierAsk,
+    session: FlowSession,
+    offered: boolean,
+  ): Result<DraftFacts, DraftRefusal> => {
+    let made: Result<AddItemDraftFacts | LineTopicDraftFacts | PlainTopicDraftFacts, DraftRefusal>;
+    try {
+      made =
+        asked.kind === 'addition'
+          ? facades.draft.createAddition(asked.item, asked.quantity)
+          : facades.draft.createTopic(asked.topic);
+    } catch {
+      failed('create');
+      made = err('unavailable');
+    }
+    if (!made.ok) {
+      const refused = made.error;
+      log({ event: 'draftRefused', reason: refused }, 'a draft was refused');
+      endIfDraftGone();
+      if (offered) return made;
+      const item =
+        asked.kind === 'addition'
+          ? storeItemOf(asked.item)
+          : asked.topic.lineId === null
+            ? null
+            : itemOf(asked.topic.lineId);
+      // An item that is on the bill after all is no addition: the line says what the bill shows.
+      const reason = refused === 'itemOnBill' ? 'noChange' : refused;
+      let shown: BasketView = NO_VIEW;
+      say(
+        session,
+        () => {
+          shown = viewNow() ?? NO_VIEW;
+          // A number that an addition cannot have is said with the limits of an addition.
+          return draftRefusalText(shown, reason, item, asked.kind === 'addition');
+        },
+        { states: () => statedByRefusal(shown, reason, item) },
+        askedByKeys(session),
+      );
+      return made;
+    }
+
+    const facts = made.value;
+    const { draftId, expiresAt } = facts.draft;
+    const line = 'line' in facts ? facts.line : null;
+    const record: DraftRecord = {
+      kind: 'draft',
+      draftId,
+      lineId: line?.lineId ?? null,
+      lineVersion: line?.version ?? null,
+      item: line?.item ?? ('storeItem' in facts ? facts.storeItem.item : null),
+      asks: asked.kind === 'addition' ? 'addItem' : 'topic',
+      added: asked.kind === 'addition' ? asked.item : null,
+      offered,
+      dropped: null,
+      read: null,
+      readings: { withheldAt: null, withheldUncounted: false },
+      asking: nothingAnswered(),
+    };
+    // A readback that cannot state the draft exactly is never opened: nothing could ask for a yes.
+    const confirmation =
+      draftReadback(facts) === ''
+        ? null
+        : open(session, record, {
+            subject: { kind: 'draft', draftId },
+            targetVersion: facts.targetVersion,
+            currentTargetVersion: () => facades.draft.targetVersion(draftId),
+            readback: () => draftReadbackNow(session, record, facts),
+            readbackWithheld: () => {
+              const count = interruptionsOf(session, record);
+              record.readings.withheldAt = count;
+              record.readings.withheldUncounted = count === null;
+              return readbackWithheld(pausedNow(session), keysDue(record));
+            },
+            expiresAt,
+          });
+    if (confirmation !== null) {
+      if (confirmation.state === 'reading') {
+        // Fixed words for the kind of request, and nothing of the item, the topic or the caller.
+        const event = offered
+          ? 'topicOffered'
+          : asked.kind === 'addition'
+            ? 'additionReadBack'
+            : 'topicReadBack';
+        log({ event }, 'a request for the cashier is read back');
+        return made;
+      }
+      // A confirmation that ended as it opened (the call is ending, or the draft's time is up) has
+      // been or will be reported as ended, which says so for a request of the caller. An offer that
+      // is not being read was not made: the call is told so, and answers the question as it is.
+      return offered ? err('unavailable') : made;
+    }
+    discard(draftId, 'cancelled');
+    endIfDraftGone();
+    if (offered) return err('unavailable');
+    failed('readback');
+    say(session, () => READBACK_FAILED);
+    return err('unavailable');
+  };
+
+  /** The record of the gate's pending confirmation when it is an offer of the call's own. */
+  const pendingOffer = (session: FlowSession): DraftRecord | null => {
+    let pending: Confirmation | null;
+    try {
+      pending = session.gate.pending();
+    } catch {
+      return null;
+    }
+    const record = pending === null ? undefined : opened.get(pending.id);
+    return record?.kind === 'draft' && record.offered ? record : null;
+  };
+
+  /**
+   * Drops the pending offer of the call's own, and nothing else: it asks the gate to end it as
+   * cancelled, which discards its draft (`draftEnded`). It sends, arms and reads nothing, and never
+   * asks the request facade. True when the gate ended it.
+   */
+  const dropOffer = (why: OfferDropped, session: FlowSession): boolean => {
+    const record = pendingOffer(session);
+    if (record === null) return false;
+    record.dropped = why;
+    try {
+      session.gate.end('cancelled');
+    } catch {
+      failed('end');
+    }
+    // The gate may tell of the end only after the step that asked for it: the record keeps why it was
+    // dropped until then. It is taken back only when the gate still holds the offer.
+    const ended = pendingOffer(session) !== record;
+    if (!ended) record.dropped = null;
+    return ended;
+  };
+
   const offerWithdrawal = (request: Request, session: FlowSession): void => {
     if (!UNAPPROVED.has(request.status)) return;
     // The offer is bound to the open request as it stands now, which may be newer than the copy
@@ -1146,36 +1412,38 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     const now = openRequest();
     if (now?.requestId !== request.requestId || !UNAPPROVED.has(now.status)) return;
     const { requestId, version } = now;
-    // The offer has words for a request that changes or reviews a line. For an addition and a topic
-    // it has none yet, so no confirmation is opened for one.
-    const line = isLineChange(now) ? now.lineId : null;
+    // The offer names the item of the request where it has one: of its line, or the item of the
+    // store that is to be added. A topic about no line names none.
+    const item = isAddition(now) ? storeItemOf(now) : isLineBound(now) ? itemOf(now.lineId) : null;
     const record: WithdrawalRecord = {
       kind: 'withdrawal',
       requestId,
       version,
-      item: line === null ? null : itemOf(line),
+      item,
+      words: isAddition(now) ? 'addition' : isLineChange(now) ? 'change' : 'topic',
       asking: nothingAnswered(),
     };
-    const confirmation =
-      line === null
-        ? null
-        : open(session, record, {
-            subject: { kind: 'withdrawal', requestId },
-            targetVersion: version,
-            currentTargetVersion: () => {
-              const current = openRequest();
-              return current?.requestId === requestId ? current.version : null;
-            },
-            // Rendered as each reading is sent: an offer for a request approved since is never read,
-            // even before the call hears of the approval. A key or an answer meanwhile ends the offer
-            // (`endIfOfferGone`).
-            readback: () => {
-              readbackSent(record);
-              if (!standsAsOffered(record)) return '';
-              return withdrawOffer(record.item, endingOf(session, record, ANSWER_TO_WITHDRAW));
-            },
-            expiresAt: clock.now() + WITHDRAW_OFFER_MS,
-          });
+    const confirmation = open(session, record, {
+      subject: { kind: 'withdrawal', requestId },
+      targetVersion: version,
+      currentTargetVersion: () => {
+        const current = openRequest();
+        return current?.requestId === requestId ? current.version : null;
+      },
+      // Rendered as each reading is sent: an offer for a request approved since is never read,
+      // even before the call hears of the approval. A key or an answer meanwhile ends the offer
+      // (`endIfOfferGone`).
+      readback: () => {
+        readbackSent(record);
+        if (!standsAsOffered(record)) return '';
+        return withdrawOffer(
+          record.item,
+          endingOf(session, record, ANSWER_TO_WITHDRAW),
+          record.words,
+        );
+      },
+      expiresAt: clock.now() + WITHDRAW_OFFER_MS,
+    });
     if (confirmation !== null) {
       if (confirmation.state === 'reading') {
         log({ event: 'withdrawalOffered' }, 'a withdrawal is offered');
@@ -1229,6 +1497,45 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         return err('unavailable');
       }
     },
+
+    proposeAsk(asked: CashierAsk, session: FlowSession): Result<DraftFacts, DraftRefusal> {
+      last = session;
+      try {
+        return proposeAsk(asked, session, false);
+      } catch {
+        failed('propose');
+        return err('unavailable');
+      }
+    },
+
+    offer: Object.freeze({
+      open(topic: TopicToRaise, session: FlowSession): boolean {
+        last = session;
+        try {
+          return proposeAsk({ kind: 'topic', topic }, session, true).ok;
+        } catch {
+          return false;
+        }
+      },
+      pending(session: FlowSession, words?: string): boolean {
+        try {
+          const record = pendingOffer(session);
+          if (record === null) return false;
+          return words === undefined || (record.read !== null && record.read === words);
+        } catch {
+          return false;
+        }
+      },
+      drop(why: OfferDropped, session: FlowSession): boolean {
+        last = session;
+        try {
+          return dropOffer(why, session);
+        } catch {
+          failed('end');
+          return false;
+        }
+      },
+    }),
 
     offerWithdrawal(request: Request, session: FlowSession): void {
       last = session;

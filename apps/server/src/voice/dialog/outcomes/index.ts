@@ -1,8 +1,7 @@
 import {
-  isLineBound,
+  isAddition,
   isLineChange,
   isOpenRequestStatus,
-  type LineId,
   type Request,
   type RequestId,
   type RequestStatus,
@@ -27,6 +26,7 @@ import {
   SOLO_RECEIVED_BEFORE,
   queryAnswer,
   requestStatusAnswer,
+  requestedItem,
 } from '../../templates/query/index.js';
 import { countOnBill } from '../../templates/query/open.js';
 import { READ_EVERY_ITEM, readyWords, type ReadingWords } from '../../templates/reading/index.js';
@@ -58,12 +58,11 @@ export type {
  * - A request's status: one line at the `outcome` priority, worded by the status template
  *   (`requestStatusAnswer`). It gives the `status` place, but no request status names a key now, so
  *   its words are the same in every place. A request that records the line it observed (verified,
- *   or closed as stale) is said under the coalescing key of that write. An addition is not: its words
- *   say nothing of the new line, so they never take the place of a line that does. An addition and a
- *   topic without a line name no item here. APPROVED_PENDING gives no
- *   line: an approval is said only by the notice two seconds later, and not at all when the
- *   register confirms within those two seconds (EC-APPR-01); the domain never announces it as a
- *   status.
+ *   or closed as stale) is said under the coalescing key of that write. So is an addition, whose line
+ *   came with the write: its words tell that line, and whatever else waits to tell of it gives way. A
+ *   topic without a line names no item here. APPROVED_PENDING gives no line: an approval is said only
+ *   by the notice two seconds later, and not at all when the register confirms within those two
+ *   seconds (EC-APPR-01); the domain never announces it as a status.
  * - The receipt notice, the approval notice and a refused Ready or End: one `outcome` line each.
  *   The refusal is worded from the view as it is sent: that the basket cannot be marked ready yet
  *   only for a refused Ready while the basket is scanning; otherwise that the checkout cannot be
@@ -121,8 +120,10 @@ export type {
  *   One rendered already does not count, so the first line, said again after it, has its total. Nor
  *   does one whose place in the queue a later status under the same key has taken;
  * - would give the total: its words from this view state it (`statedByStatus`). So the first line
- *   keeps its total before a change made by hand, a request that came to nothing, a bill that is not
- *   available or whose prices or discounts are incomplete, and once the lane or the checkout ended.
+ *   keeps its total before a line changed by hand, but not before an item scanned by hand that was
+ *   asked to be added, whose status has the total; and before a request that came to nothing, a bill
+ *   that is not available or whose prices or discounts are incomplete, and once the lane or the
+ *   checkout ended.
  * Whenever this cannot be told, the first line has its total: the caller may hear it twice.
  *
  * A first line sent without its total cannot be taken back, and the bill may change before the
@@ -173,17 +174,15 @@ function words(lines: readonly OutcomeLine[], then: OutcomeWords['then'] = 'stay
   return Object.freeze({ lines: Object.freeze(lines.map((line) => Object.freeze(line))), then });
 }
 
-/** The item of the line with this ID in the view, on the bill or removed; null when not there. */
-function itemIn(view: BasketView, lineId: LineId): SpokenItem | null {
-  if (!view.available) return null;
-  const line =
-    view.lines.find((found) => found.lineId === lineId) ??
-    view.removed.find((found) => found.lineId === lineId);
-  return line === undefined ? null : line.item;
-}
-
-/** The key of the write a request observed on its line; undefined when its words tell of none. */
+/**
+ * The key of the write a request observed: on its line, or for an addition on the line that the
+ * register showed of its item. Undefined when its words tell of none.
+ */
 function observedWrite(request: Request): string | undefined {
+  if (isAddition(request)) {
+    const line = request.observed?.activeLine ?? null;
+    return line === null ? undefined : lineChangeKey(line.lineId, line.lineVersion);
+  }
   if (!isLineChange(request) || request.observed === null) return undefined;
   return lineChangeKey(request.lineId, request.observed.lineVersion);
 }
@@ -316,10 +315,10 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     return latest.requestId === requestId && standsIn(latest.status) ? latest : false;
   }
 
-  /** The item of a line in the view now; null when it is not there or the view cannot be read. */
-  function itemNow(lineId: LineId): SpokenItem | null {
+  /** The item a request is about, from the view now; null without one or when it cannot be read. */
+  function itemNow(request: Request): SpokenItem | null {
     try {
-      return itemIn(facades.query.view(), lineId);
+      return requestedItem(request, facades.query.view());
     } catch {
       return null;
     }
@@ -559,7 +558,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     const open = facades.request.open();
     const lines: OutcomeLine[] = [];
     if (open !== null && (open.status === 'APPROVED_PENDING' || open.status === 'UNCERTAIN')) {
-      const item = isLineBound(open) ? itemNow(open.lineId) : null;
+      const item = itemNow(open);
       lines.push({ priority: 'outcome', render: () => unconfirmedAtLaneEndWords(item) });
     }
     lines.push({ priority: 'answer', render: () => laneEndedWords(reason) });
@@ -603,8 +602,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
                 const request = standing(requestId, isOpenRequestStatus);
                 if (request === false) return '';
                 const now = view();
-                const bound = request !== null && isLineBound(request) ? request : null;
-                const item = bound === null ? null : itemIn(now, bound.lineId);
+                const item = request === null ? null : requestedItem(request, now);
                 // The call says this by itself: what to say, and the key only while speech is paused.
                 return closeBlockedWords(action, now, item, keyed, !paused);
               },

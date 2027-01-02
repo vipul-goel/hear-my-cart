@@ -1,4 +1,4 @@
-import type { Request } from '@hear-my-cart/contracts';
+import type { Request, RequestTopic } from '@hear-my-cart/contracts';
 
 import type {
   BasketView,
@@ -156,8 +156,40 @@ function nameIn(view: BasketView, item: SpokenItem | null): string | null {
   return given && name !== '' ? name : null;
 }
 
-/** What one request that was left is about, without the item when the view does not give its name. */
-function partOf(view: BasketView, { what, item }: LeftRequest): string {
+/**
+ * A topic for the cashier in a few fixed words of its own, so that two topics that were left are
+ * told apart: "a bag and the receipt". With the name of its item where it has one. No word of the
+ * caller's is in it.
+ */
+function topicPart(topic: RequestTopic, name: string | null): string {
+  switch (topic) {
+    case 'itemQuestion':
+      return name === null ? 'a question about an item' : `a question about the ${name}`;
+    case 'itemReplacement':
+      return name === null ? 'replacing an item' : `replacing the ${name}`;
+    case 'itemNotInStore':
+      return "an item that is not in the store's list";
+    case 'bag':
+      return 'a bag';
+    case 'packingHelp':
+      return 'help with packing';
+    case 'payment':
+      return 'paying';
+    case 'receipt':
+      return 'the receipt';
+    case 'wait':
+      return 'waiting a moment';
+    case 'talk':
+      return 'talking with the cashier';
+  }
+}
+
+/**
+ * What one request that was left is about, without the item when the view does not give its name. A
+ * request for the cashier is named by its topic (`byTopic`) when several of them were left; one alone
+ * is "your request for the cashier", as is one whose topic is not known.
+ */
+function partOf(view: BasketView, { what, item, topic }: LeftRequest, byTopic: boolean): string {
   const name = nameIn(view, item);
   switch (what) {
     case 'quantity':
@@ -168,6 +200,11 @@ function partOf(view: BasketView, { what, item }: LeftRequest): string {
       return name === null ? 'a price' : `the price of ${name}`;
     case 'discount':
       return name === null ? 'a discount' : `the discount on ${name}`;
+    case 'add':
+      return name === null ? 'adding an item' : `adding ${name}`;
+    case 'cashier':
+      if (byTopic && topic !== undefined) return topicPart(topic, name);
+      return name === null ? 'your request for the cashier' : `the cashier and the ${name}`;
     case null:
       return 'the other request';
   }
@@ -182,12 +219,13 @@ function listed(parts: readonly string[]): string {
 /**
  * The requests of a sentence that the call does not take up now, named so that the caller can ask for
  * them again: "I take one request at a time. Please ask again afterwards about removing tea and the
- * price of rice." Two that would be said in the same words are said once. No words when none was
- * left.
+ * price of rice." Two or more requests for the cashier are each named by their topic: "a bag and the
+ * receipt". Two that would be said in the same words are said once. No words when none was left.
  */
 export function leftRequests(view: BasketView, left: readonly LeftRequest[]): string {
   if (left.length === 0) return '';
-  const parts = [...new Set(left.map((request) => partOf(view, request)))];
+  const byTopic = left.filter(({ what }) => what === 'cashier').length > 1;
+  const parts = [...new Set(left.map((request) => partOf(view, request, byTopic)))];
   return `I take one request at a time. Please ask again afterwards about ${listed(parts)}.`;
 }
 

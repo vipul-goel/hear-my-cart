@@ -29,6 +29,15 @@ export function recoverFrom(failure: IntentFailure): Resolution {
 /** A reply the checks cannot use: the recovery prompt, as for invalid output. */
 export const UNUSABLE_REPLY: Resolution = Object.freeze({ kind: 'recover', reason: 'invalid' });
 
+/**
+ * Words in which the intent provider found no sense: the same prompt and the same steps as for a
+ * reply that cannot be used, and no failure of the provider.
+ */
+export const NOT_UNDERSTOOD: Resolution = Object.freeze({
+  kind: 'recover',
+  reason: 'notUnderstood',
+});
+
 /** A question the call is about to ask. */
 export interface Clarification {
   readonly kind: Pending['kind'];

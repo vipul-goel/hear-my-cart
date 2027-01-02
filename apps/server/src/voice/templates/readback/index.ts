@@ -1,9 +1,17 @@
+import type { LineTopic, RequestTopic } from '@hear-my-cart/contracts';
+
 import {
   isLineDraftFacts,
+  type AddItemDraftFacts,
   type DraftFacts,
   type LineFacts,
+  type LineTopicDraftFacts,
+  type PlainTopicDraftFacts,
   type SpokenItem,
 } from '../../../services/facade.js';
+import { NO_DATA } from '../query/open.js';
+import { moneyInWords } from '../query/words.js';
+import { measureInWords } from '../reading/size.js';
 
 /**
  * The words the consent gate reads before a yes or a key 1 can count: a draft's readback, and the
@@ -18,6 +26,10 @@ import {
  *   absolute quantity in the given form "Ask the cashier to change two packets to one?"; for a
  *   removal, that the item is to be removed, with the quantity the bill shows; for a review, the
  *   exact review type. A proposed quantity of zero is read as a removal.
+ * - An addition is one question: how many, the catalog's name and size of the item of the store, and
+ *   the list price of one, in words. A topic for the cashier is one question per topic, with the
+ *   item's name for the two topics that can be about a line of the bill. Neither says a reason or a
+ *   detail: nothing but the draft is in them.
  * - Its question, which a yes or a no answers, is followed by exactly one short sentence on how to
  *   answer: what to say, and what the yes and the no do. That names no key. Asked for with the keys,
  *   for a caller the call has failed to understand or who asked which keys there are, it says in
@@ -29,8 +41,8 @@ import {
  *   is known (`ConfirmationRequest.readback` in `../../session/types.ts`).
  * - Counts are said in words. A fact that cannot be said exactly (a count outside 0 to 99, a line
  *   that is not the draft's, an item with no name) gives no readback at all: the empty text is
- *   never sent, so nothing invites a yes or a key 1. Nor does a draft that changes or reviews no
- *   line: an addition and a topic have no readback here.
+ *   never sent, so nothing invites a yes or a key 1. The list price of an addition alone may be left
+ *   out: the question then asks for the item and the count, which is all that would be sent.
  * - Both templates are total: they return text for any input and never throw.
  */
 
@@ -124,9 +136,60 @@ function removal(label: string, line: LineFacts): string {
   return `${label} The bill shows ${shown}. Ask the cashier to remove this item from the bill?`;
 }
 
-function readbackOf(facts: DraftFacts): string {
-  // There is no question yet for an addition or a topic.
-  if (!isLineDraftFacts(facts)) return '';
+/**
+ * "Ask the cashier to add one packet of filter coffee, two hundred grams, at two hundred sixty
+ * rupees?": how many, the catalog's name, its size, and the list price of one. With more than one the
+ * price ends in "each". The size is left out when the item has none, and the price when it is not to
+ * be said (`priced`) or is no amount: the question is then about the item and the count alone.
+ */
+function addition({ draft, storeItem }: AddItemDraftFacts, priced: boolean): string {
+  const { item } = storeItem;
+  const name = item.spokenName.trim();
+  const units = unitsOf(item, draft.quantity);
+  if (name === '' || units === null || draft.quantity < 1) return '';
+  if (item.sku !== draft.sku || item.variant !== draft.variant) return '';
+  const label = item.size.trim();
+  const size = label === '' ? '' : `, ${measureInWords(item) ?? label}`;
+  const amount = priced ? moneyInWords(storeItem.unitPricePaise) : null;
+  const price = amount === null ? '' : `, at ${amount}${draft.quantity === 1 ? '' : ' each'}`;
+  return `Ask the cashier to add ${units} of ${name}${size}${price}?`;
+}
+
+/**
+ * The question of each topic about no item. It says what the topic says and no more: no reason, no
+ * detail, and nothing of what the caller said.
+ */
+const TOPIC_QUESTIONS: Readonly<Record<RequestTopic, string>> = Object.freeze({
+  itemQuestion: 'Ask the cashier a question about an item?',
+  itemReplacement: 'Ask the cashier to replace an item?',
+  itemNotInStore: "Ask the cashier for an item that is not in the store's list?",
+  bag: 'Ask the cashier for a bag?',
+  packingHelp: 'Ask the cashier for help with packing?',
+  payment: 'Ask the cashier about paying?',
+  receipt: 'Ask the cashier about the receipt?',
+  wait: 'Ask the cashier to wait a moment?',
+  talk: 'Ask the cashier to talk with you?',
+});
+
+/** The same for the two topics that can be about an item of the bill, with its name. */
+const LINE_TOPIC_QUESTIONS: Readonly<Record<LineTopic, (name: string) => string>> = Object.freeze({
+  itemQuestion: (name: string) => `Ask the cashier about the ${name}?`,
+  itemReplacement: (name: string) => `Ask the cashier to replace the ${name}?`,
+});
+
+/** The question of a topic: with the item's name when it is about a line of the bill. */
+function topic(facts: LineTopicDraftFacts | PlainTopicDraftFacts): string {
+  if (!('line' in facts)) return TOPIC_QUESTIONS[facts.draft.topic];
+  const { draft, line } = facts;
+  if (line.lineId !== draft.lineId || line.version !== draft.lineVersion) return '';
+  const name = line.item.spokenName.trim();
+  return name === '' ? '' : LINE_TOPIC_QUESTIONS[draft.topic](name);
+}
+
+function readbackOf(facts: DraftFacts, priced: boolean): string {
+  if (!isLineDraftFacts(facts)) {
+    return 'storeItem' in facts ? addition(facts, priced) : topic(facts);
+  }
   const { draft, line } = facts;
   if (line.lineId !== draft.lineId || line.version !== draft.lineVersion) return '';
   const label = labelOf(line.item);
@@ -160,24 +223,53 @@ function asked(question: string, ending: ReadbackEnding | OfferEnding): string {
 /**
  * A draft's readback, for example "Instant coffee, 200 g packet. Ask the cashier to change two
  * packets to one? Please say yes to send it, or no to cancel it.", with `ending` after the question.
- * Empty when a fact cannot be said exactly.
+ * Empty when a fact cannot be said exactly. `priced` says whether the readback of an addition may
+ * state the list price of its item; it is left out of the words while the store's list cannot be
+ * read. It changes nothing for any other draft.
  */
-export function draftReadback(facts: DraftFacts, ending: ReadbackEnding = ANSWER_TO_SEND): string {
+export function draftReadback(
+  facts: DraftFacts,
+  ending: ReadbackEnding = ANSWER_TO_SEND,
+  priced = true,
+): string {
   try {
-    return asked(readbackOf(facts), ending);
+    return asked(readbackOf(facts, priced), ending);
   } catch {
     return '';
   }
 }
 
 /**
- * The offer to withdraw an open request, for example "Do you want to withdraw your request for
- * instant coffee? Please say yes to withdraw it, or no to keep it.", with `ending` after the
- * question. Without an item it speaks of "your request".
+ * The readback of a topic that the call offers by itself, after a question whose answer it does not
+ * have: "I don't have that information. Ask the cashier about the tea bags? Please say yes to send
+ * it, or no to cancel it." It is one message, and every reading of it has the short line first, so
+ * the question is never heard without what it follows from. The line before the question holds no
+ * question mark. Empty when the draft has no readback.
+ */
+export function offeredReadback(
+  facts: LineTopicDraftFacts | PlainTopicDraftFacts,
+  ending: ReadbackEnding = ANSWER_TO_SEND,
+): string {
+  const readback = draftReadback(facts, ending);
+  return readback === '' ? '' : `${NO_DATA} ${readback}`;
+}
+
+/** What an open request is, for the words of the offer to withdraw it. */
+export type WithdrawnKind = 'change' | 'addition' | 'topic';
+
+/**
+ * The offer to withdraw an open request, with `ending` after the question:
+ * - a change or a review of a line: "Do you want to withdraw your request for instant coffee? Please
+ *   say yes to withdraw it, or no to keep it.";
+ * - an addition: "Do you want to withdraw your request to add filter coffee?";
+ * - a topic: "Do you want to withdraw your request to the cashier about the tea bags?", and without an
+ *   item "Do you want to withdraw your request to the cashier?".
+ * Without an item a change and an addition speak of "your request".
  */
 export function withdrawOffer(
   item: SpokenItem | null,
   ending: OfferEnding = ANSWER_TO_WITHDRAW,
+  kind: WithdrawnKind = 'change',
 ): string {
   let name = '';
   try {
@@ -185,6 +277,15 @@ export function withdrawOffer(
   } catch {
     name = '';
   }
-  const request = name === '' ? 'your request' : `your request for ${name}`;
-  return asked(`Do you want to withdraw ${request}?`, ending);
+  return asked(`Do you want to withdraw ${withdrawn(kind, name)}?`, ending);
+}
+
+function withdrawn(kind: WithdrawnKind, name: string): string {
+  if (kind === 'topic') {
+    return name === ''
+      ? 'your request to the cashier'
+      : `your request to the cashier about the ${name}`;
+  }
+  if (name === '') return 'your request';
+  return kind === 'addition' ? `your request to add ${name}` : `your request for ${name}`;
 }

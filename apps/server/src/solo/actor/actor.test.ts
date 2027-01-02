@@ -1203,6 +1203,118 @@ describe('[F06] the scans of a solo demo', () => {
     expect(demo.basket().totalPaise).toBe(50_000);
   });
 
+  /** The shopper's request for items that are not on the bill, confirmed. */
+  function sendAddition({ register: { requests, scope } }: Demo, sku: string, quantity: number) {
+    const drafted = requests.draftItem(scope, { kind: 'addItem', sku, variant: 'std', quantity });
+    if (!drafted.ok) throw new Error(`expected a draft, not ${drafted.error}`);
+    const submitted = requests.submit(scope, drafted.value.draftId);
+    if (!submitted.ok) throw new Error(`expected a request, not ${submitted.error}`);
+    return submitted.value;
+  }
+
+  it('[T02] an addition leaves out the next scan of its item only once it is on the bill, not for an approval that was refused or is under way', async () => {
+    const demo = await demoAt(4);
+    const request = sendAddition(demo, TEA, 1);
+    await demo.receive();
+    demo.control.between = () => REFUSED;
+    expect(demo.nine()).toEqual(OK);
+    await demo.settle();
+    expect(demo.statusOf(request)).toBe('DELIVERED');
+    demo.control.between = null;
+    await demo.withdraw();
+    expect(demo.eight()).toEqual(refusal('stillScanning'));
+
+    const again = sendAddition(demo, TEA, 1);
+    await demo.receive();
+    const register = holding();
+    demo.control.between = register.between;
+    expect(demo.nine()).toEqual(OK);
+    await demo.settle();
+    expect(demo.scan()).toEqual(refusal('requestOpen'));
+    register.letGo();
+    await demo.settle();
+    demo.control.between = null;
+    expect(demo.statusOf(again)).toBe('VERIFIED');
+    demo.asked.length = 0;
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+    expect(demo.asked).toEqual([]);
+    expect(demo.basket().totalPaise).toBe(SAMPLE_PAISE);
+  });
+
+  it('[T02] an item whose scan has failed, and that a request then added, is not tried again; the item after it has its own three tries', async () => {
+    const demo = await demoAt(3);
+    demo.control.between = () => REFUSED;
+    for (let count = 1; count < SCAN_TRIES; count += 1) {
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+    }
+    demo.control.between = null;
+    sendAddition(demo, BREAD, 1);
+    await demo.receive();
+    expect(demo.nine()).toEqual(OK);
+    await demo.settle();
+    demo.asked.length = 0;
+    demo.control.between = () => REFUSED;
+    for (let count = 1; count <= SCAN_TRIES; count += 1) {
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+    }
+    expect(skusAsked(demo)).toEqual([TEA, TEA, TEA]);
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+  });
+
+  it('[T02] an addition that a scan under way settles before the approval reaches the register leaves out nothing: the unit came with the scan', async () => {
+    const demo = await demoAt(0);
+    const register = holding();
+    demo.control.between = register.between;
+    expect(demo.scan()).toEqual(OK);
+    demo.control.between = null;
+    const request = sendAddition(demo, COFFEE, 1);
+    await demo.receive();
+    const approval = holding();
+    demo.control.between = approval.between;
+    expect(demo.nine()).toEqual(OK);
+    await demo.settle();
+    register.letGo();
+    await demo.settle();
+    expect(demo.register.requests.request(demo.register.scope, request.requestId)).toMatchObject({
+      status: 'VERIFIED',
+      origin: 'MANUAL',
+    });
+    approval.letGo();
+    await demo.settle();
+    demo.control.between = null;
+    demo.asked.length = 0;
+    for (let count = 1; count < SOLO_SCANS.length; count += 1) {
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+    }
+    expect(skusAsked(demo)).toEqual(SOLO_SCANS.slice(1));
+    expect(demo.basket().totalPaise).toBe(SAMPLE_PAISE);
+  });
+
+  it('[T02] an addition that is verified while a scan is still unanswered: that scan keeps its place, and nothing after it is lost', async () => {
+    const demo = await demoAt(3);
+    const register = holding();
+    demo.control.between = register.between;
+    expect(demo.scan()).toEqual(OK);
+    demo.control.between = null;
+    sendAddition(demo, BREAD, 1);
+    await demo.receive();
+    expect(demo.nine()).toEqual(OK);
+    await demo.settle();
+    expect(demo.scan()).toEqual(OK);
+    expect(demo.eight()).toEqual(refusal('stillScanning'));
+    register.letGo(REFUSED);
+    await demo.settle();
+    demo.asked.length = 0;
+    expect(demo.scan()).toEqual(OK);
+    await demo.settle();
+    expect(skusAsked(demo)).toEqual([TEA]);
+    expect(demo.basket().totalPaise).toBe(SAMPLE_PAISE);
+    expect(demo.eight()).toEqual(OK);
+  });
+
   const NOT_TAKEN: readonly (readonly [string, Between])[] = [
     ['refused', () => REFUSED],
     ['answered as unknown', () => ({ outcome: 'unknown' })],

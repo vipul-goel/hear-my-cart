@@ -48,6 +48,22 @@ describe('probe prompts', () => {
     );
   });
 
+  it('[F10] an item to be added and a topic for the cashier each have a phrase of their own', () => {
+    expect(probeUnderstood('addDraft')).toBe(
+      'I understood that as a request to add an item. Nothing was changed.',
+    );
+    expect(probeUnderstood('topicDraft')).toBe(
+      "I understood that as a request for the cashier's help. Nothing was changed.",
+    );
+  });
+
+  it('[F10] words that make no sense have a phrase of their own, unlike a question back', () => {
+    expect(probeUnderstood('nonsense')).toBe(
+      'I understood that as something I could not make sense of. Nothing was changed.',
+    );
+    expect(probeUnderstood('nonsense')).not.toBe(probeUnderstood('clarify'));
+  });
+
   it('[F10] a caller who is done hears the same line as for an unsupported request', () => {
     expect(probeUnderstood('finish')).toBe(probeUnderstood('unsupported'));
     expect(probeUnderstood('finish')).toBe(

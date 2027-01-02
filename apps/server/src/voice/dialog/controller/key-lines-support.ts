@@ -76,7 +76,7 @@ export const TEA: Sku = 'TEA';
  */
 export const HELP_ON_THE_BILL = {
   staffed:
-    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.',
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. You can also ask the cashier to add an item, or for help. To hear the keys, say, which keys.',
   solo: "You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. When you are done, say, I'm finished. To hear the keys, say, which keys.",
   requestOpen:
     'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear the keys, say, which keys.',

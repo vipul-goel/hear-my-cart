@@ -664,20 +664,34 @@ describe('request status: the item of the request removed and scanned again as a
     });
   }
 
-  it('[F06] an addition of the item or a topic alone, declined or withdrawn, then the item scanned again: which happened, and nothing of the item', () => {
+  it('[F06] a topic alone, declined or withdrawn, then the item scanned again: which happened, and nothing of the item', () => {
     for (const bills of [scannedAgain(1), scannedAgain(3)]) {
-      for (const each of [
+      for (const topic of REQUEST_TOPICS) {
+        says(topicRequest('DECLINED', { topic }), bills, 'The cashier declined your request.');
+        says(topicRequest('WITHDRAWN', { topic }), bills, 'You withdrew your request.');
+      }
+    }
+  });
+
+  it('[F06] an addition of the item, declined or withdrawn, then the item scanned again: which happened to which request, and nothing of what the bill shows', () => {
+    for (const bills of [scannedAgain(1), scannedAgain(3)]) {
+      says(
         additionRequest('DECLINED'),
-        ...REQUEST_TOPICS.map((topic) => topicRequest('DECLINED', { topic })),
-      ]) {
-        says(each, bills, 'The cashier declined your request.');
-      }
-      for (const each of [
-        additionRequest('WITHDRAWN'),
-        ...REQUEST_TOPICS.map((topic) => topicRequest('WITHDRAWN', { topic })),
-      ]) {
-        says(each, bills, 'You withdrew your request.');
-      }
+        bills,
+        'The cashier declined your request for instant coffee.',
+      );
+      says(additionRequest('WITHDRAWN'), bills, 'You withdrew your request for instant coffee.');
+    }
+  });
+
+  it('[T09] an addition verified, then its line taken off and the item scanned again: as for an approved change of a line, with the total, also after a scan by hand', () => {
+    const byCommand = additionRequest('VERIFIED');
+    const byHand = additionRequest('VERIFIED', { origin: 'MANUAL' });
+    says(byCommand, scannedAgain(1), `${ONE} Your current total is nine hundred rupees.`);
+    says(byHand, scannedAgain(1), `${ONE} Your current total is nine hundred rupees.`);
+    for (const incomplete of [{ pricesComplete: false }, { discountsComplete: false }]) {
+      says(byCommand, scannedAgain(3, incomplete), THREE);
+      says(byHand, scannedAgain(3, incomplete), THREE);
     }
   });
 
@@ -938,6 +952,379 @@ describe('request status: stale, expired and failed', () => {
     );
     for (const failedReason of FAILED_REASONS) {
       expect(failed(failedReason)).not.toMatch(/confirmed|now shows|verified/i);
+    }
+  });
+});
+
+describe('request status: an item asked to be added', () => {
+  const FRESH = 'You can make a new request.';
+  const CONFIRMED = 'The register confirmed your request.';
+  const GONE = 'Filter coffee is no longer on the bill.';
+  const taken = line(SKU.filterCoffee, { quantity: 0, version: 2 });
+
+  type Parts = Parameters<typeof view>[0];
+
+  /** The sample bill, and this many packets of filter coffee on the line that came with the request. */
+  const withAdded = (quantity: number, parts: Parts = {}, discountPaise = 0): BasketFacts =>
+    sampleView({
+      lines: [...sampleLines(), line(SKU.filterCoffee, { quantity, discountPaise })],
+      ...parts,
+    });
+  const without = (parts: Parts = {}): BasketFacts => sampleView({ removed: [taken], ...parts });
+
+  const asked = (
+    status: RequestStatus,
+    options: Parameters<typeof additionRequest>[1] = {},
+  ): Request => additionRequest(status, { sku: SKU.filterCoffee, quantity: 1, ...options });
+  const byHand = (quantity = 1): Request => asked('VERIFIED', { quantity, origin: 'MANUAL' });
+
+  /** What incomplete data leaves of a price: no amount of the line and no total. */
+  const INCOMPLETE: readonly Parts[] = [
+    { pricesComplete: false },
+    { discountsComplete: false },
+    { pricesComplete: false, discountsComplete: false },
+  ];
+  const AN_AMOUNT = /rupee|paise|paisa/i;
+
+  it('[T08] approved and on the bill: the item, how many, their price and the total now', () => {
+    expect(requestStatusAnswer(asked('VERIFIED'), withAdded(1))).toBe(
+      'Your bill now shows one packet of filter coffee, two hundred sixty rupees. Your current total is one thousand four hundred rupees.',
+    );
+    expect(requestStatusAnswer(asked('VERIFIED', { quantity: 3 }), withAdded(3))).toBe(
+      'Your bill now shows three packets of filter coffee, seven hundred eighty rupees. Your current total is one thousand nine hundred twenty rupees.',
+    );
+  });
+
+  it('[T09] put on the bill by the cashier’s own scan: the same with "already", with the price and the total now', () => {
+    expect(requestStatusAnswer(byHand(), withAdded(1))).toBe(
+      'Your bill already shows one packet of filter coffee, two hundred sixty rupees. Your current total is one thousand four hundred rupees.',
+    );
+    expect(requestStatusAnswer(byHand(2), withAdded(2))).toBe(
+      'Your bill already shows two packets of filter coffee, five hundred twenty rupees. Your current total is one thousand six hundred sixty rupees.',
+    );
+  });
+
+  it('[T08] the words are the same in a solo demo and in every state of the basket', () => {
+    for (const each of [asked('VERIFIED'), byHand()]) {
+      const words = requestStatusAnswer(each, withAdded(1));
+      for (const mode of ['staffed', 'solo'] as const) {
+        for (const state of ['SCANNING', 'READY', 'CLOSED'] as const) {
+          expect(requestStatusAnswer(each, withAdded(1, { mode, state }))).toBe(words);
+        }
+      }
+    }
+  });
+
+  it('[T08] the price is the one that the bill shows: with the discount that the line has', () => {
+    const reduced = withAdded(1, {}, 2_000);
+    expect(requestStatusAnswer(asked('VERIFIED'), reduced)).toBe(
+      'Your bill now shows one packet of filter coffee, two hundred forty rupees, after a discount of twenty rupees. Your current total is one thousand three hundred eighty rupees.',
+    );
+  });
+
+  it('[T03] with prices or discounts incomplete: the item and how many, that the price is unavailable, and no amount', () => {
+    for (const parts of INCOMPLETE) {
+      const bill = withAdded(1, parts);
+      expect(requestStatusAnswer(asked('VERIFIED'), bill)).toBe(
+        'Your bill now shows one packet of filter coffee, price unavailable.',
+      );
+      expect(requestStatusAnswer(byHand(), bill)).toBe(
+        'Your bill already shows one packet of filter coffee, price unavailable.',
+      );
+      for (const shown of [2, 3, null]) {
+        for (const now of [withAdded(3, parts), without(parts)]) {
+          const words = requestStatusAnswer(asked('STALE', { shown }), now);
+          expect(words).not.toMatch(AN_AMOUNT);
+        }
+      }
+    }
+  });
+
+  it('[T08] another number on the bill by now: that the register confirmed it, and the line as it stands, as two facts', () => {
+    const three = 'Your bill shows three packets of filter coffee, seven hundred eighty rupees.';
+    for (const each of [asked('VERIFIED'), byHand()]) {
+      expect(requestStatusAnswer(each, withAdded(3))).toBe(
+        `${CONFIRMED} ${three} Your current total is one thousand nine hundred twenty rupees.`,
+      );
+    }
+  });
+
+  it('[T08] off the bill again by now: that the register confirmed it, and that the item is no longer there', () => {
+    for (const each of [asked('VERIFIED'), byHand()]) {
+      expect(requestStatusAnswer(each, without())).toBe(
+        `${CONFIRMED} ${GONE} Your current total is one thousand one hundred forty rupees.`,
+      );
+    }
+  });
+
+  it('[T13] a bill that does not hold the line, or a count that cannot be said: only that the register confirmed it', () => {
+    for (const each of [asked('VERIFIED'), byHand()]) {
+      for (const bill of [sampleView(), withAdded(Number.NaN), withAdded(1.5)]) {
+        expect(requestStatusAnswer(each, bill)).toBe(CONFIRMED);
+      }
+    }
+  });
+
+  it('[T13] verified with the bill unavailable: no item, no number and no amount', () => {
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      for (const each of [asked('VERIFIED'), byHand()]) {
+        expect(requestStatusAnswer(each, unavailable)).toBe(
+          `${CONFIRMED} Current bill details are unavailable right now.`,
+        );
+      }
+    }
+  });
+
+  describe('closed because the bill shows another number of the item, or none of it any more', () => {
+    const closed = 'Your request for two packets of filter coffee was closed.';
+    const ONE = 'Your bill shows one packet of filter coffee, two hundred sixty rupees.';
+    const stale = (shown: number | null = 1): Request => asked('STALE', { quantity: 2, shown });
+
+    it('[T09] says what the bill shows of the item now, and that the shopper can ask again', () => {
+      for (const mode of ['staffed', 'solo'] as const) {
+        expect(requestStatusAnswer(stale(), withAdded(1, { mode }))).toBe(
+          `${closed} ${ONE} ${FRESH}`,
+        );
+        expect(requestStatusAnswer(stale(null), without({ mode }))).toBe(
+          `${closed} ${GONE} ${FRESH}`,
+        );
+      }
+    });
+
+    it('[T09] goes by the bill as it is when the words are said, not by what closed the request', () => {
+      const three = 'Your bill shows three packets of filter coffee, seven hundred eighty rupees.';
+      for (const shown of [1, 3, null]) {
+        expect(requestStatusAnswer(stale(shown), withAdded(3))).toBe(`${closed} ${three} ${FRESH}`);
+        expect(requestStatusAnswer(stale(shown), without())).toBe(`${closed} ${GONE} ${FRESH}`);
+        // Taken off and scanned again: the line that the item has now.
+        const again = line(SKU.filterCoffee, { lineId: lineIdOf(SKU.filterCoffee, 2) });
+        for (const bill of [
+          without({ lines: [...sampleLines(), again] }),
+          sampleView({ lines: [taken, ...sampleLines(), again] }),
+        ]) {
+          expect(requestStatusAnswer(stale(shown), bill)).toBe(`${closed} ${ONE} ${FRESH}`);
+        }
+      }
+    });
+
+    it('[T03] without the price while prices or discounts are incomplete', () => {
+      for (const parts of INCOMPLETE) {
+        expect(requestStatusAnswer(stale(), withAdded(1, parts))).toBe(
+          `${closed} Your bill shows one packet of filter coffee, price unavailable. ${FRESH}`,
+        );
+      }
+    });
+
+    it('[T09] on a closed checkout it offers no new request', () => {
+      const state = 'CLOSED';
+      expect(requestStatusAnswer(stale(), withAdded(1, { state }))).toBe(`${closed} ${ONE}`);
+      expect(requestStatusAnswer(stale(null), without({ state }))).toBe(`${closed} ${GONE}`);
+    });
+
+    it('[T13] a bill that never had the item, or a count that cannot be said: nothing of the bill', () => {
+      for (const bill of [sampleView(), withAdded(Number.NaN)]) {
+        expect(requestStatusAnswer(stale(), bill)).toBe(`${closed} ${FRESH}`);
+      }
+    });
+
+    it('[T13] with the bill unavailable: no item and no number, and the offer while the call can still be linked', () => {
+      expect(requestStatusAnswer(stale(), UNAVAILABLE.stale)).toBe(
+        `Your request was closed. ${FRESH}`,
+      );
+      expect(requestStatusAnswer(stale(), UNAVAILABLE.gap)).toBe(
+        `Your request was closed. ${FRESH}`,
+      );
+      expect(requestStatusAnswer(stale(), UNAVAILABLE.notLinked)).toBe('Your request was closed.');
+    });
+
+    it('[T09] never says that it failed, that it was declined, or that the item changed', () => {
+      const untrue = /fail|declin|reject|could not|cancel|expired|changed|confirmed/i;
+      for (const bill of [withAdded(1), withAdded(3), without(), ...VIEWS]) {
+        for (const shown of [1, 3, null]) {
+          expect(requestStatusAnswer(stale(shown), bill)).not.toMatch(untrue);
+        }
+      }
+    });
+  });
+
+  it('[F06] the cashier wants to check something first: the request is named with its item', () => {
+    for (const mode of ['staffed', 'solo'] as const) {
+      expect(requestStatusAnswer(asked('DISCUSS'), sampleView({ mode }))).toBe(
+        'The cashier would like to check your request for filter coffee with you.',
+      );
+    }
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      expect(requestStatusAnswer(asked('DISCUSS'), unavailable)).toBe(
+        'The cashier would like to check the item with you.',
+      );
+    }
+  });
+
+  it('[F06] declined, withdrawn and expired: with the item, and with nothing of the bill', () => {
+    const YOURS = 'Your request for filter coffee';
+    const cases: readonly (readonly [Request, string])[] = [
+      [asked('DECLINED'), 'The cashier declined your request for filter coffee.'],
+      [asked('WITHDRAWN'), 'You withdrew your request for filter coffee.'],
+      [
+        asked('EXPIRED', { expiredReason: 'timeout' }),
+        `${YOURS} expired before the cashier acted on it. ${FRESH}`,
+      ],
+      [
+        asked('EXPIRED', { expiredReason: 'laneReset' }),
+        `${YOURS} was cancelled, because the checkout was reset. ${FRESH}`,
+      ],
+      [
+        asked('EXPIRED', { expiredReason: 'laneCancelled' }),
+        `${YOURS} was cancelled, because the checkout was cancelled. ${FRESH}`,
+      ],
+      [
+        asked('EXPIRED', { expiredReason: 'callEnded' }),
+        `${YOURS} was cancelled, because the call ended. ${FRESH}`,
+      ],
+    ];
+    for (const [each, words] of cases) {
+      for (const bill of [sampleView(), sampleView({ mode: 'solo' }), ...INCOMPLETE.map(view)]) {
+        expect(requestStatusAnswer(each, bill)).toBe(words);
+      }
+      for (const unavailable of Object.values(UNAVAILABLE)) {
+        expect(requestStatusAnswer(each, unavailable)).not.toMatch(/coffee/i);
+      }
+    }
+  });
+
+  it('[T08] the register did not add it: that it could not, with the item, and nothing of an offer or of a change', () => {
+    const NOT_ADDED = 'The register could not add filter coffee';
+    const failed = (failedReason: (typeof FAILED_REASONS)[number], bill: BasketView): string =>
+      requestStatusAnswer(asked('FAILED', { failedReason }), bill);
+    const because: Record<(typeof FAILED_REASONS)[number], string> = {
+      registerRejected: '',
+      offerNotApplicable: '',
+      basketClosed: ', because the checkout is closed',
+      quantityOutOfRange: ', because the quantity was out of range',
+    };
+    for (const reason of FAILED_REASONS) {
+      for (const mode of ['staffed', 'solo'] as const) {
+        expect(failed(reason, sampleView({ mode }))).toBe(
+          `${NOT_ADDED}${because[reason]}. ${FRESH}`,
+        );
+      }
+      expect(failed(reason, UNAVAILABLE.gap)).toBe(
+        `The register could not add the item${because[reason]}. ${FRESH}`,
+      );
+      expect(failed(reason, UNAVAILABLE.notLinked)).toBe(
+        `The register could not add the item${because[reason]}.`,
+      );
+    }
+  });
+
+  it('[T08] sent, approved and not confirmed yet, it claims nothing of the bill, and names no item', () => {
+    const waiting = new Map<RequestStatus, string>([
+      ['QUEUED', 'Sending your request.'],
+      ['DELIVERED', 'Your request is on the cashier’s screen.'],
+      ['APPROVED_PENDING', 'Approved. I’m waiting for the register.'],
+      ['UNCERTAIN', 'I can’t confirm the change yet. Please check with the cashier.'],
+    ]);
+    for (const [status, words] of waiting) {
+      expect(requestStatusAnswer(asked(status), sampleView())).toBe(words);
+      expect(requestStatusAnswer(asked(status), UNAVAILABLE.stale)).toBe(words);
+    }
+  });
+
+  it('[F06] an item that the store’s list does not have, or has without a name, is never named wrongly', () => {
+    const unknown = { ...sampleView(), catalog: [] };
+    expect(requestStatusAnswer(asked('DECLINED'), unknown)).toBe(
+      'The cashier declined your request.',
+    );
+    expect(requestStatusAnswer(asked('DISCUSS'), unknown)).toBe(
+      'The cashier would like to check the item with you.',
+    );
+    expect(requestStatusAnswer(asked('STALE', { shown: 2 }), unknown)).toBe(
+      `Your request was closed. ${FRESH}`,
+    );
+    const nameless = item(SKU.filterCoffee, { spokenName: ' ' });
+    const unnamed: BasketFacts = {
+      ...sampleView({ lines: [line(SKU.filterCoffee, { item: nameless })] }),
+      catalog: [nameless],
+    };
+    expect(requestStatusAnswer(asked('VERIFIED'), unnamed)).toBe(
+      'Your bill now shows one packet of this item, two hundred sixty rupees. Your current total is two hundred sixty rupees.',
+    );
+    expect(requestStatusAnswer(asked('DISCUSS'), unnamed)).toBe(
+      'The cashier would like to check your request for this item with you.',
+    );
+  });
+});
+
+describe('request status: a topic for the cashier', () => {
+  const coffee = lineIdOf(SKU.coffee);
+  const SEEN = 'The simulated cashier has seen your request. In this demo nobody acts on it.';
+  /** Every topic alone, and each that can have a line about one. */
+  const everyTopic = (status: RequestStatus): readonly Request[] => [
+    ...REQUEST_TOPICS.map((topic) => topicRequest(status, { topic })),
+    ...LINE_TOPICS.map((topic) => topicRequest(status, { topic, lineId: coffee })),
+  ];
+
+  it('[F06] closed in a solo demo: the simulated cashier has seen it, and nobody acts on it', () => {
+    for (const each of everyTopic('REVIEWED_NO_CHANGE')) {
+      for (const state of ['SCANNING', 'READY', 'CLOSED'] as const) {
+        for (const parts of [{}, { pricesComplete: false }, { discountsComplete: false }]) {
+          const bill = sampleView({ mode: 'solo', state, ...parts });
+          expect(requestStatusAnswer(each, bill)).toBe(SEEN);
+        }
+      }
+    }
+  });
+
+  it('[F06] closed on a staffed call, or with no bill to tell which it is: that the cashier marked it as done', () => {
+    for (const each of everyTopic('REVIEWED_NO_CHANGE')) {
+      for (const bill of [sampleView(), ...Object.values(UNAVAILABLE)]) {
+        expect(requestStatusAnswer(each, bill)).toBe('The cashier marked your request as done.');
+      }
+    }
+  });
+
+  it('[F06] declined, withdrawn or expired: a topic about a line with its item, a topic alone without one', () => {
+    for (const mode of ['staffed', 'solo'] as const) {
+      const bill = sampleView({ mode });
+      for (const topic of LINE_TOPICS) {
+        const says = (status: RequestStatus): string =>
+          requestStatusAnswer(topicRequest(status, { topic, lineId: coffee }), bill);
+        expect(says('DECLINED')).toBe(
+          'The cashier declined your request for instant coffee. Two packets are on the register.',
+        );
+        expect(says('WITHDRAWN')).toBe(
+          'You withdrew your request for instant coffee. Two packets are on the register.',
+        );
+        expect(says('EXPIRED')).toBe(
+          'Your request for instant coffee expired before the cashier acted on it. You can make a new request.',
+        );
+      }
+      for (const topic of REQUEST_TOPICS) {
+        const says = (status: RequestStatus): string =>
+          requestStatusAnswer(topicRequest(status, { topic }), bill);
+        expect(says('DECLINED')).toBe('The cashier declined your request.');
+        expect(says('WITHDRAWN')).toBe('You withdrew your request.');
+        expect(says('EXPIRED')).toBe(
+          'Your request expired before the cashier acted on it. You can make a new request.',
+        );
+      }
+    }
+  });
+
+  it('[F06] in every status it has, it is never told as a change of the bill, and nothing is said to have been done for the shopper', () => {
+    const aChange =
+      /\bchange|confirmed|now shows|already shows|\badded?\b|approved|applied|discount|price/i;
+    const done = /\bcame\b|\bcoming\b|\bgave\b|\bgiven\b|exchang|replac|brought|helped|\bpaid\b/i;
+    for (const shape of ['a topic about a line', 'a topic alone'] as const) {
+      for (const status of MORE_STATUSES[shape]) {
+        for (const each of moreRequests(shape, status)) {
+          for (const bill of VIEWS) {
+            const words = requestStatusAnswer(each, bill);
+            expect(words, `${shape}, ${status}`).not.toMatch(aChange);
+            expect(words, `${shape}, ${status}`).not.toMatch(done);
+          }
+        }
+      }
     }
   });
 });

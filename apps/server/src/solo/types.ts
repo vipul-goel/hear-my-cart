@@ -116,8 +116,9 @@ export type SimulatedCashierRefusal = Exclude<SoloSignalRefusal, 'notSolo'>;
  * - `scanNext` (the call by itself, when the caller can hear about the next item): it scans the next
  *   item of its list (`scan-list.ts`), one unit. `allScanned` when none is left or the checkout is
  *   marked ready, and `requestOpen` while a request is open, so that no scan changes a line that the
- *   caller has asked about. What the caller changes on the bill meanwhile changes nothing of the list.
- *   An item that the register did not take is tried again at the next signal, three times in all
+ *   caller has asked about. What the caller changes on the bill meanwhile changes nothing of the list,
+ *   but for an item that the simulated cashier has added by a request: for each unit of it, the next
+ *   scan of that item still to come is left out, and the signal is for the item after it. An item that the register did not take is tried again at the next signal, three times in all
  *   (`SCAN_TRIES`); then it is left out, and the next signal scans the one after it. The bill is what
  *   the register shows, with or without that item.
  * - `reviewTotal` (key 8, a caller who says that they are finished, or the call by itself for a caller

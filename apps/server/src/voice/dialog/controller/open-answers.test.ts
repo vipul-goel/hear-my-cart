@@ -1,3 +1,4 @@
+import { REQUEST_TOPICS, type RequestTopic } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import type { BasketFacts, BasketView, OpenQuestion } from '../../../services/facade.js';
@@ -243,6 +244,11 @@ describe('[F05] the requests of a sentence that are still to be asked', () => {
     [left(null, SKU.tea), 'the other request'],
     // Not on the bill, and sold by the store: its name is one the view gives.
     [left('remove', SKU.filterCoffee), 'removing filter coffee'],
+    // An item of the store to be added, and a topic for the cashier, with an item or alone.
+    [left('add', SKU.filterCoffee), 'adding filter coffee'],
+    [left('add'), 'adding an item'],
+    [left('cashier'), 'your request for the cashier'],
+    [left('cashier', SKU.tea), 'the cashier and the tea'],
   ])('[F05] %j is said as "%s"', (request, words) => {
     expect(leftRequests(BILL, [request])).toBe(`${LEAD} ${words}.`);
   });
@@ -261,6 +267,80 @@ describe('[F05] the requests of a sentence that are still to be asked', () => {
       ]),
     ).toBe(`${LEAD} removing tea, the other request and the price of rice.`);
     expect(leftRequests(BILL, [])).toBe('');
+  });
+
+  describe('requests for the cashier that were left', () => {
+    const topic = (of: RequestTopic, sku: string | null = null): LeftRequest => ({
+      ...left('cashier', sku),
+      topic: of,
+    });
+
+    it.each(REQUEST_TOPICS)(
+      '[F05] one alone keeps the words of a request for the cashier: %s',
+      (of) => {
+        expect(leftRequests(BILL, [topic(of)])).toBe(`${LEAD} your request for the cashier.`);
+        expect(leftRequests(BILL, [left('remove', SKU.tea), topic(of)])).toBe(
+          `${LEAD} removing tea and your request for the cashier.`,
+        );
+      },
+    );
+
+    it.each<readonly [RequestTopic, string]>([
+      ['bag', 'a bag'],
+      ['receipt', 'the receipt'],
+      ['packingHelp', 'help with packing'],
+      ['payment', 'paying'],
+      ['wait', 'waiting a moment'],
+      ['talk', 'talking with the cashier'],
+      ['itemReplacement', 'replacing an item'],
+      ['itemQuestion', 'a question about an item'],
+      ['itemNotInStore', "an item that is not in the store's list"],
+    ])('[F05] two or more are each named by their topic: %s is "%s"', (of, words) => {
+      const other = of === 'bag' ? topic('receipt') : topic('bag');
+      const otherWords = of === 'bag' ? 'the receipt' : 'a bag';
+      expect(leftRequests(BILL, [topic(of), other])).toBe(`${LEAD} ${words} and ${otherWords}.`);
+    });
+
+    it('[F05] every topic has words of its own, so that no two are said as one', () => {
+      const all = REQUEST_TOPICS.map((of) => topic(of));
+      const said = leftRequests(BILL, all);
+      expect(said.split(/, | and /u)).toHaveLength(REQUEST_TOPICS.length);
+    });
+
+    it('[F05] a topic about an item names it, when the view gives its name', () => {
+      expect(leftRequests(BILL, [topic('itemQuestion', SKU.tea), topic('bag')])).toBe(
+        `${LEAD} a question about the tea and a bag.`,
+      );
+      expect(leftRequests(BILL, [topic('bag'), topic('itemReplacement', SKU.bread)])).toBe(
+        `${LEAD} a bag and replacing the bread.`,
+      );
+      for (const unavailable of Object.values(UNAVAILABLE)) {
+        expect(leftRequests(unavailable, [topic('itemQuestion', SKU.tea), topic('bag')])).toBe(
+          `${LEAD} a question about an item and a bag.`,
+        );
+      }
+    });
+
+    it('[F05] beside other requests, in the order said, and the same topic once', () => {
+      expect(
+        leftRequests(BILL, [
+          topic('bag'),
+          left('remove', SKU.tea),
+          topic('receipt'),
+          topic('bag'),
+          topic('packingHelp'),
+        ]),
+      ).toBe(`${LEAD} a bag, removing tea, the receipt and help with packing.`);
+    });
+
+    it('[F05] one whose topic is not known stays a request for the cashier among them', () => {
+      expect(leftRequests(BILL, [topic('bag'), left('cashier')])).toBe(
+        `${LEAD} a bag and your request for the cashier.`,
+      );
+      expect(leftRequests(BILL, [left('cashier'), left('cashier')])).toBe(
+        `${LEAD} your request for the cashier.`,
+      );
+    });
   });
 
   it('[T03][F05] an item that the view does not give now is not named: no facts, or no such item', () => {

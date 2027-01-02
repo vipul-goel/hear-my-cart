@@ -1962,3 +1962,42 @@ describe('[T06] the dialog acts only on the confirmations it opened', () => {
     expect(r.calls('request.submit')).toEqual([]);
   });
 });
+
+/* ------------------------------------------------------------------------------------------ *
+ * A question for the cashier that the gate does not open
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T06] a question for the cashier on a call that is ending, which the gate does not open', () => {
+  it('[T06] an offer of the call itself is not made: the dialog says so, so that the answer is said as it is, and nothing waits', async () => {
+    const r = rig();
+    await r.settle();
+    const { offer } = r.dialog;
+    if (offer === undefined) throw new Error('expected a dialog that can make an offer');
+    r.act((session) => {
+      session.end();
+    });
+    const made = r.act((session) => offer.open({ topic: 'itemQuestion', lineId: null }, session));
+    await r.settle();
+    expect(made).toBe(false);
+    expect(offer.pending(r.view())).toBe(false);
+    expect(r.pending()).toBeNull();
+    expect(r.spoken()).toEqual([]);
+    expect(r.calls('request.submit')).toEqual([]);
+  });
+
+  it('[T06] a request that the caller asked for ends there without a word, as every request does when the call ends', async () => {
+    const r = rig();
+    await r.settle();
+    r.act((session) => {
+      session.end();
+    });
+    const made = r.act((session) =>
+      r.dialog.proposeAsk?.({ kind: 'topic', topic: { topic: 'bag', lineId: null } }, session),
+    );
+    await r.settle();
+    expect(made?.ok).toBe(true);
+    expect(r.pending()).toBeNull();
+    expect(r.spoken()).toEqual([]);
+    expect(r.calls('request.submit')).toEqual([]);
+  });
+});

@@ -376,7 +376,8 @@ function toldOfQuestion(told: Told, view: BasketFacts, question: Question): Told
  * "Your bill now shows one packet." nobody who knew the price of the line before has to be told the
  * new one. It counts as told with such a line once both are known as they are now. A discount that
  * changed by another write is no part of that: it is left to tell, and the price with it. So is a
- * price that was never told.
+ * price that was never told. But while the price cannot be said, an item that came with the write has
+ * nothing left once its count was told and no discount is on it.
  */
 export function tellingStated(
   view: BasketFacts,
@@ -393,10 +394,19 @@ export function tellingStated(
       return line === undefined ? [] : [line.item];
     });
     return named.reduce((so, item) => {
-      const follows = priceFollows(so.items.get(keyOf(item)), nowOf(view, item));
-      return follows ? withFacts(so, view, item, ['linePricePaise']) : so;
+      const before = so.items.get(keyOf(item));
+      const now = nowOf(view, item);
+      if (priceFollows(before, now)) return withFacts(so, view, item, ['linePricePaise']);
+      return onlyNoDiscountLeft(before, now) ? withFacts(so, view, item, ['discountPaise']) : so;
     }, after);
   };
+}
+
+/** Whether all that is left to tell is that an item whose price cannot be said has no discount. */
+function onlyNoDiscountLeft(told: ToldOf | undefined, now: ToldItem): boolean {
+  if (told === undefined || now.linePricePaise !== null || now.discountPaise !== 0) return false;
+  const { quantity, discountPaise, doubtful } = told;
+  return quantity === now.quantity && discountPaise === null && doubtful.length === 0;
 }
 
 /** Whether someone who was told this can tell the price that the line has now. */

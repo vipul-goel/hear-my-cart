@@ -31,12 +31,17 @@
  * - A request status reports a quantity or an amount only from an available view. A count that is
  *   not the one a quantity request asked for is never told as its result. No words in any state say
  *   paid or payment.
+ * - An item that a request asks to add is told as on the bill only from a line of it there, with that
+ *   line's count and price as they are now. A topic for the cashier is never told as a change of the
+ *   bill.
  * - The templates are total: they return words for any view, question or request, and never throw.
  *   Every sentence ends with a full stop, by which the record of spoken facts tells them apart.
  */
 import {
+  isAddition,
   isLineBound,
   isOpenRequestStatus,
+  type AddItemRequest,
   type LineId,
   type Request,
 } from '@hear-my-cart/contracts';
@@ -44,6 +49,7 @@ import {
 import type {
   BasketFacts,
   BasketView,
+  ItemKey,
   LineFacts,
   OpenQuestion,
   SpokenItem,
@@ -52,12 +58,15 @@ import type { QueryAnswerText, RequestStatusText } from '../../dialog/types.js';
 import {
   addedAgainAnswer,
   answerTo,
+  linePriceParts,
+  linesOnBill,
   plain,
   targetOf,
   textOf,
   totalSentence,
   unitPriceSentence,
 } from './bill.js';
+import { sameItem } from './offers.js';
 import { openPieces, openUnavailable, sharingTheClose, type OpenPieces } from './open.js';
 import {
   QUERY_FALLBACK,
@@ -180,6 +189,9 @@ const NEW_REQUEST = 'You can make a new request.';
  */
 const TOPIC_DISCUSS = 'The cashier would like to check with you.';
 const TOPIC_DONE = 'The cashier marked your request as done.';
+/** The same in a solo demo: seen, and nothing more, since there is nobody who could do it. */
+const SOLO_TOPIC_SEEN =
+  'The simulated cashier has seen your request. In this demo nobody acts on it.';
 
 function forItem(item: SpokenItem | null): string {
   return item === null ? '' : ` for ${nameOf(item)}`;
@@ -197,6 +209,27 @@ function boundLine(view: BasketFacts | null, lineId: LineId): LineFacts | null {
     view.removed.find((line) => line.lineId === lineId) ??
     null
   );
+}
+
+/**
+ * The item a request is about, as the view names it: that of its line, on the bill or removed, or the
+ * item of the store that it asks to add. Null for a topic without an item, and when the view is not
+ * available or does not have the item.
+ */
+export function requestedItem(request: Request, view: BasketView): SpokenItem | null {
+  if (!view.available) return null;
+  if (isLineBound(request)) return boundLine(view, request.lineId)?.item ?? null;
+  if (!isAddition(request)) return null;
+  return view.catalog.find((item) => sameItem(item, request)) ?? null;
+}
+
+/**
+ * The line an item has in this view: the one on the bill, otherwise the one that was taken off last;
+ * null when there is none.
+ */
+export function lineOfItem(view: BasketFacts, item: ItemKey): LineFacts | null {
+  const ofItem = (line: LineFacts): boolean => sameItem(line.item, item);
+  return linesOnBill(view).find(ofItem) ?? view.removed.findLast(ofItem) ?? null;
 }
 
 /**
@@ -238,8 +271,70 @@ function deliveredWords(view: BasketView): string {
 }
 
 /**
- * Verified: what the bill shows of the change, with the current total when the cashier approved it.
- * A line whose count is no longer the one a quantity request asked for is not told as what came of
+ * "one packet of filter coffee, two hundred sixty rupees": a line with its price as the bill has it
+ * now, or with that the price is unavailable. Null when its count cannot be said.
+ */
+function unitsWithPrice(view: BasketFacts, line: LineFacts): string | null {
+  const units = unitsOf(line.item, line.quantity);
+  if (units === null) return null;
+  const price = linePriceParts(view, line);
+  const cost = price === null ? 'price unavailable' : `${price.amount}${price.after}`;
+  return `${units} of ${nameOf(line.item)}, ${cost}`;
+}
+
+/** What the bill shows of this line now, whatever came of a request; null when that cannot be said. */
+function billShows(view: BasketFacts, line: LineFacts): string | null {
+  if (line.quantity === 0) return lineNow(line, null);
+  const shown = unitsWithPrice(view, line);
+  return shown === null ? null : `Your bill shows ${shown}.`;
+}
+
+/**
+ * Verified, for an addition: the line that the register showed of the item, as it is now. It follows
+ * the rules of `verifiedWords`, and names the item and its price, as the shopper heard of no line of
+ * that item when they asked for it. A scan by the cashier's own hand gives the same with "already",
+ * and the total too: the item is new to the bill, so the outcome tells all that came with it.
+ */
+function addedWords(
+  request: AddItemRequest,
+  view: BasketFacts,
+  line: LineFacts,
+  again: string | null,
+): string {
+  const total = totalSentence(view);
+  if (again !== null) return joined(again, total);
+  if (line.quantity !== request.quantity) {
+    const now = billShows(view, line);
+    return now === null ? CONFIRMED : joined(CONFIRMED, now, total);
+  }
+  const shown = unitsWithPrice(view, line);
+  if (shown === null) return CONFIRMED;
+  const since = request.origin === 'MANUAL' ? 'already' : 'now';
+  return joined(`Your bill ${since} shows ${shown}.`, total);
+}
+
+/**
+ * An addition that was closed because the bill showed another number of the item than it asked for,
+ * or showed none of it any more: that it was closed, and what the bill shows of the item now. Nobody
+ * declined it and no write of the register failed, so the words say neither.
+ */
+function additionClosedWords(
+  request: AddItemRequest,
+  view: BasketFacts | null,
+  item: SpokenItem | null,
+): string {
+  const asked = item === null ? null : unitsOf(item, request.quantity);
+  if (view === null || item === null || asked === null) return 'Your request was closed.';
+  const line = lineOfItem(view, item);
+  return joined(
+    `Your request for ${asked} of ${nameOf(item)} was closed.`,
+    line === null ? null : billShows(view, line),
+  );
+}
+
+/**
+ * Verified: what the bill shows of the change, with the current total when the cashier approved it,
+ * and for an addition also when the cashier scanned the item by hand (`addedWords`). A line whose count is no longer the one a quantity request asked for is not told as what came of
  * the request: that the register confirmed it is one sentence, and the line as it stands another.
  */
 function verifiedWords(
@@ -285,6 +380,8 @@ function verifiedWords(
         ? `Your bill already shows a discount of ${amount} on ${name}.`
         : joined(`Your bill now shows a discount of ${amount} on ${name}.`, totalSentence(view));
     }
+    case 'addItem':
+      return addedWords(request, view, line, again);
     default:
       return CONFIRMED;
   }
@@ -342,7 +439,7 @@ function reviewedWords(
       return joined(reviewed, price);
     }
     case 'topic':
-      return TOPIC_DONE;
+      return view?.mode === 'solo' ? SOLO_TOPIC_SEEN : TOPIC_DONE;
     default:
       return 'The cashier reviewed your request and made no change.';
   }
@@ -364,7 +461,21 @@ function expiredWords(request: Request, item: SpokenItem | null): string {
   }
 }
 
+/** The register made no line of the item. Nothing of the offers, which no addition is about. */
+function notAddedWords({ failedReason }: AddItemRequest, item: SpokenItem | null): string {
+  const notAdded = `The register could not add ${item === null ? 'the item' : nameOf(item)}`;
+  switch (failedReason) {
+    case 'basketClosed':
+      return `${notAdded}, because the checkout is closed.`;
+    case 'quantityOutOfRange':
+      return `${notAdded}, because the quantity was out of range.`;
+    default:
+      return `${notAdded}.`;
+  }
+}
+
 function failedWords(request: Request, item: SpokenItem | null): string {
+  if (isAddition(request)) return notAddedWords(request, item);
   const to = item === null ? '' : ` to ${nameOf(item)}`;
   switch (request.failedReason) {
     case 'basketClosed':
@@ -380,13 +491,30 @@ function failedWords(request: Request, item: SpokenItem | null): string {
   }
 }
 
+/**
+ * The line that the status of a request is about: the one it is bound to, or for an addition the one
+ * that the register showed of its item as it closed. Null for a topic alone, and for an addition
+ * before that.
+ */
+function lineAbout(request: Request): LineId | null {
+  if (isLineBound(request)) return request.lineId;
+  return isAddition(request) ? (request.observed?.activeLine?.lineId ?? null) : null;
+}
+
+/** The cashier wants to check something first. An item that is not on the bill yet is named. */
+function discussWords(request: Request, item: SpokenItem | null): string {
+  if (request.kind === 'topic') return TOPIC_DISCUSS;
+  return isAddition(request) && item !== null
+    ? `The cashier would like to check your request${forItem(item)} with you.`
+    : DISCUSS;
+}
+
 function statusWords(request: Request | null, view: BasketView): string {
   if (request === null) return 'You have not sent a request on this call.';
   const facts = view.available ? view : null;
-  // A request bound to no line, an addition or a topic alone, names no item and no fact of the bill.
-  const lineId = isLineBound(request) ? request.lineId : null;
+  const lineId = lineAbout(request);
   const line = lineId === null ? null : boundLine(facts, lineId);
-  const item = line === null ? null : line.item;
+  const item = requestedItem(request, view);
   const again = lineId === null ? null : scannedAgain(facts, lineId);
   switch (request.status) {
     case 'QUEUED':
@@ -394,7 +522,7 @@ function statusWords(request: Request | null, view: BasketView): string {
     case 'DELIVERED':
       return deliveredWords(view);
     case 'DISCUSS':
-      return request.kind === 'topic' ? TOPIC_DISCUSS : DISCUSS;
+      return discussWords(request, item);
     case 'APPROVED_PENDING':
       return APPROVED_WAITING;
     case 'UNCERTAIN':
@@ -409,7 +537,9 @@ function statusWords(request: Request | null, view: BasketView): string {
       return joined(`You withdrew your request${forItem(item)}.`, lineNow(line, again));
     case 'STALE':
       return withOffer(
-        `Your request${forItem(item)} was closed, because the item changed on the bill.`,
+        isAddition(request)
+          ? additionClosedWords(request, facts, item)
+          : `Your request${forItem(item)} was closed, because the item changed on the bill.`,
         view,
       );
     case 'EXPIRED':

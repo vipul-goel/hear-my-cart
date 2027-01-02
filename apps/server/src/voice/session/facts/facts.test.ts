@@ -4,6 +4,7 @@ import {
   LINE_REQUEST_KINDS,
   QUESTION_SCOPES,
   REQUEST_STATUSES,
+  isAddition,
   type LineId,
   type LineRequest,
   type LineRequestKind,
@@ -105,6 +106,12 @@ const FACTS: readonly (readonly [RegExp, Field])[] = [
   [/^.+ is no longer on (?:the|your) bill\.$/, 'quantity'],
   [/^.+ was already removed from your bill\.$/, 'quantity'],
   [/^Your bill (?:now|already) shows (?!a discount )[a-z -]+\.$/, 'quantity'],
+  // An item with its price, which stands for the quantity and the discount too.
+  [
+    /^Your bill (?:now |already )?shows [a-z -]+ of [a-z ]+, (?!price unavailable)[a-z -]+(?:, after a discount of [a-z -]+)?\.$/,
+    'linePrice',
+  ],
+  [/^Your bill (?:now |already )?shows [a-z -]+ of [a-z ]+, price unavailable\.$/, 'quantity'],
   [/^Your bill (?:now|already) shows a discount of .+ on .+\.$/, 'discount'],
   [/^No discount was added\.$/, 'discount'],
   [/^The bill shows (?:no discount|a discount of .+) on .+\.$/, 'discount'],
@@ -122,6 +129,7 @@ const NO_FACT: readonly RegExp[] = [
   /^Your request was delivered\.$/,
   /^The cashier would like to check the item with you\.$/,
   /^The cashier would like to check with you\.$/,
+  /^The cashier would like to check your request for [a-z ]+ with you\.$/,
   /^Approved\.$/,
   /^I’m waiting for the register\.$/,
   /^I can’t confirm the change yet\.$/,
@@ -134,6 +142,8 @@ const NO_FACT: readonly RegExp[] = [
   /^The cashier reviewed the price(?: of [a-z ]+)? and made no change\.$/,
   /^The cashier reviewed your request and made no change\.$/,
   /^The cashier marked your request as done\.$/,
+  /^The simulated cashier has seen your request\.$/,
+  /^In this demo nobody acts on it\.$/,
   /^The cashier declined your request(?: for [a-z ]+)?\.$/,
   /^You withdrew your request(?: for [a-z ]+)?\.$/,
   // The item scanned again as another line: no later change makes the first untrue, and the second
@@ -141,12 +151,15 @@ const NO_FACT: readonly RegExp[] = [
   /^[A-Z][a-z ]+ was removed and added again\.$/,
   /^The quantity of [a-z ]+ is unavailable right now\.$/,
   /^Your request(?: for [a-z ]+)? was closed, because the item changed on the bill\.$/,
+  // How many of the item were asked for, which is no fact of the bill.
+  /^Your request(?: for [a-z -]+ of [a-z ]+)? was closed\.$/,
   /^Your request(?: for [a-z ]+)? expired before the cashier acted on it\.$/,
   /^Your request(?: for [a-z ]+)? was cancelled, because the (?:checkout was (?:reset|cancelled)|call ended)\.$/,
   /^You can make a new request\.$/,
   /^The register could not make the change(?: to [a-z ]+)?, because the (?:checkout is closed|quantity was out of range)\.$/,
   /^The offer could not be applied(?: to [a-z ]+)?\.$/,
   /^The register rejected the change(?: to [a-z ]+)?\.$/,
+  /^The register could not add [a-z ]+(?:, because the (?:checkout is closed|quantity was out of range))?\.$/,
 ];
 
 /** The facts the words give, in their order. A sentence that is in neither list fails the test. */
@@ -299,6 +312,28 @@ function factChanged(
 /** The question each fact answers: the total is the bill's, the rest are the line's. */
 const questionOf = (field: Field): Question =>
   field === 'total' ? { field } : { field, lineId: COFFEE };
+
+/**
+ * The line that the words of a status are about: that of the request, whatever became of it since.
+ * Only an addition that was closed because the bill showed another number of its item has none: its
+ * words are about the line that instant coffee has on this bill, if there is one.
+ */
+function lineToldOf(each: Request, { lines }: BasketFacts): LineId {
+  if (!isAddition(each) || each.status !== 'STALE') return COFFEE;
+  const now = lines.find(({ item: { sku }, quantity }) => sku === SKU.coffee && quantity !== 0);
+  return now?.lineId ?? COFFEE;
+}
+
+/** The facts as the questions they answer, about the line that the words of this status are about. */
+const factsOf = (given: readonly Field[], each: Request, bill: BasketFacts): Question[] =>
+  given.map((field) => (field === 'total' ? TOTAL : { field, lineId: lineToldOf(each, bill) }));
+
+/** What a line price stands for, and is told with (`statedFrom`): it is stated alone. */
+const COUNTED_IN_A_LINE_PRICE: readonly Field[] = ['quantity', 'discount'];
+const statedAlone = (given: readonly Field[]): readonly Field[] =>
+  given.includes('linePrice')
+    ? given.filter((field) => !COUNTED_IN_A_LINE_PRICE.includes(field))
+    : given;
 
 /* ------------------------------------------------------------------------------------------ *
  * Requests and bills
@@ -456,7 +491,7 @@ describe('[F08] what the status of a request states is what its words give', () 
           for (const [name, bill] of BILLS) {
             const words = requestStatusAnswer(each, bill);
             expect(statedByStatus(each, bill), `${name}: ${words}`).toEqual(
-              givenBy(words).map(questionOf),
+              factsOf(givenBy(words), each, bill),
             );
           }
         }
@@ -479,6 +514,8 @@ describe('[F08] what the status of a request states is what its words give', () 
     expect([...seen.keys()].sort()).toEqual([
       'discount',
       'discount and total',
+      'linePrice',
+      'linePrice and total',
       'nothing',
       'quantity',
       'quantity and total',
@@ -486,7 +523,7 @@ describe('[F08] what the status of a request states is what its words give', () 
     ]);
   });
 
-  it('[F08] of the requests that change or review no line, only a topic about a line gives a fact: the quantity of its line, once it was declined or withdrawn', () => {
+  it('[F08] of the requests that change or review no line, a topic about a line gives the quantity of its line, once it was declined or withdrawn; an addition how the line of its item stands, once the bill has settled it; a topic alone nothing', () => {
     const seen = new Set<string>();
     for (const shape of MORE_SHAPES) {
       for (const status of MORE_STATUSES[shape]) {
@@ -501,6 +538,13 @@ describe('[F08] what the status of a request states is what its words give', () 
     expect([...seen].sort()).toEqual([
       'a topic about a line, DECLINED: quantity',
       'a topic about a line, WITHDRAWN: quantity',
+      'an addition, STALE: linePrice',
+      'an addition, STALE: quantity',
+      'an addition, VERIFIED: linePrice',
+      'an addition, VERIFIED: linePrice and total',
+      'an addition, VERIFIED: quantity',
+      'an addition, VERIFIED: quantity and total',
+      'an addition, VERIFIED: total',
     ]);
   });
 
@@ -528,6 +572,11 @@ describe('[F08] what the status of a request states is what its words give', () 
     const verified = (kind: LineRequestKind, origin: 'COMMAND' | 'MANUAL'): Request =>
       request('VERIFIED', { kind, origin });
     const reviewed = (kind: LineRequestKind): Request => request('REVIEWED_NO_CHANGE', { kind });
+    const linePrice = questionOf('linePrice');
+    const closed = 'Your request for two packets of instant coffee was closed.';
+    const fresh = 'You can make a new request.';
+    const added = (origin: 'COMMAND' | 'MANUAL'): Request =>
+      additionRequest('VERIFIED', { quantity: 1, origin });
     const cases: readonly (readonly [Request | null, BasketView, string, readonly Question[]])[] = [
       [
         verified('setQuantity', 'COMMAND'),
@@ -744,19 +793,94 @@ describe('[F08] what the status of a request states is what its words give', () 
         'The cashier marked your request as done.',
         [],
       ],
-      // A topic alone and an addition are bound to no line, also with the item on the bill.
+      // A topic alone is bound to no line, also with the item on the bill.
       [topicRequest('DECLINED'), bill, 'The cashier declined your request.', []],
       [topicRequest('WITHDRAWN'), bill, 'You withdrew your request.', []],
-      [additionRequest('DECLINED'), bill, 'The cashier declined your request.', []],
-      [additionRequest('WITHDRAWN'), gone, 'You withdrew your request.', []],
-      ...(['COMMAND', 'MANUAL'] as const).map(
-        (origin): readonly [Request, BasketView, string, readonly Question[]] => [
-          additionRequest('VERIFIED', { origin }),
-          bill,
-          'The register confirmed your request.',
-          [],
+      // An addition is told with its item, and with nothing of the bill until the bill has settled it.
+      [
+        additionRequest('DECLINED'),
+        bill,
+        'The cashier declined your request for instant coffee.',
+        [],
+      ],
+      [additionRequest('WITHDRAWN'), gone, 'You withdrew your request for instant coffee.', []],
+      [
+        added('COMMAND'),
+        bill,
+        'Your bill now shows one packet of instant coffee, two hundred forty rupees. Your current total is two hundred forty rupees.',
+        [linePrice, total],
+      ],
+      [
+        added('COMMAND'),
+        offer,
+        'Your bill now shows one packet of instant coffee, two hundred rupees, after a discount of forty rupees. Your current total is two hundred rupees.',
+        [linePrice, total],
+      ],
+      [
+        added('MANUAL'),
+        bill,
+        'Your bill already shows one packet of instant coffee, two hundred forty rupees. Your current total is two hundred forty rupees.',
+        [linePrice, total],
+      ],
+      ...[{ pricesComplete: false }, { discountsComplete: false }].map(
+        (incomplete): readonly [Request, BasketView, string, readonly Question[]] => [
+          added('COMMAND'),
+          { ...bill, ...incomplete },
+          'Your bill now shows one packet of instant coffee, price unavailable.',
+          [quantity],
         ],
       ),
+      [
+        additionRequest('VERIFIED', { quantity: 3 }),
+        bill,
+        'The register confirmed your request. Your bill shows one packet of instant coffee, two hundred forty rupees. Your current total is two hundred forty rupees.',
+        [linePrice, total],
+      ],
+      [
+        added('COMMAND'),
+        gone,
+        'The register confirmed your request. Instant coffee is no longer on the bill. Your current total is zero rupees.',
+        [quantity, total],
+      ],
+      [
+        added('MANUAL'),
+        gone,
+        'The register confirmed your request. Instant coffee is no longer on the bill. Your current total is zero rupees.',
+        [quantity, total],
+      ],
+      [
+        added('COMMAND'),
+        again,
+        `${twice} One packet is on the register. Your current total is two hundred forty rupees.`,
+        [quantity, total],
+      ],
+      [added('COMMAND'), view(), 'The register confirmed your request.', []],
+      [
+        additionRequest('STALE'),
+        bill,
+        `${closed} Your bill shows one packet of instant coffee, two hundred forty rupees. ${fresh}`,
+        [linePrice],
+      ],
+      [
+        additionRequest('STALE'),
+        { ...bill, pricesComplete: false },
+        `${closed} Your bill shows one packet of instant coffee, price unavailable. ${fresh}`,
+        [quantity],
+      ],
+      // The line that the item has now, whichever line closed the request.
+      [
+        additionRequest('STALE', { shown: null }),
+        again,
+        `${closed} Your bill shows one packet of instant coffee, two hundred forty rupees. ${fresh}`,
+        [{ field: 'linePrice', lineId: lineIdOf(SKU.coffee, 2) }],
+      ],
+      [
+        additionRequest('STALE', { shown: null }),
+        gone,
+        `${closed} Instant coffee is no longer on the bill. ${fresh}`,
+        [quantity],
+      ],
+      [additionRequest('STALE'), view(), `${closed} ${fresh}`, []],
     ];
     for (const [each, bills, words, stated] of cases) {
       expect(requestStatusAnswer(each, bills)).toBe(words);
@@ -844,6 +968,7 @@ describe('[F08] what the status of a request states is what its words give', () 
       ['quantity', (bill) => withCoffee(bill, { quantity: 5 })],
       ['discount', (bill) => withCoffee(bill, { discountPaise: DISCOUNT + 1_000 })],
       ['unitPrice', (bill) => withCoffee(bill, { unitPricePaise: coffee.unitPricePaise + 1_000 })],
+      ['linePrice', (bill) => withCoffee(bill, { linePricePaise: coffee.linePricePaise + 1_000 })],
       ['total', (bill) => ({ ...bill, totalPaise: bill.totalPaise + 1_000 })],
     ];
     const found = new Set<Field>();
@@ -857,15 +982,17 @@ describe('[F08] what the status of a request states is what its words give', () 
               ([, change]) => requestStatusAnswer(each, change(bill)) !== words,
             ).map(([field]) => field);
             for (const field of given) found.add(field);
-            expect(statedByStatus(each, bill), words).toEqual(given.map(questionOf));
+            expect(statedByStatus(each, bill), words).toEqual(statedAlone(given).map(questionOf));
+            // Only the words of an addition give the price of a whole line.
+            expect(given.includes('linePrice') && !isAddition(each), words).toBe(false);
           }
         }
       }
     }
-    expect([...found].sort()).toEqual(['discount', 'quantity', 'total', 'unitPrice']);
+    expect([...found].sort()).toEqual(['discount', 'linePrice', 'quantity', 'total', 'unitPrice']);
   });
 
-  it("[F08] with the line off the bill and its item scanned again, a fact is stated exactly when changing it alone changes the words: the new line's quantity, under the line of the request, and the total; never the new line's discount or price", () => {
+  it("[F08] with the line off the bill and its item scanned again, a fact is stated exactly when changing it alone changes the words: the new line's quantity, under the line of the request, and the total; never the new line's discount or price, but for an addition closed because of another number, whose words are about the new line", () => {
     const again = line(SKU.coffee, {
       quantity: 2,
       discountPaise: DISCOUNT,
@@ -883,9 +1010,11 @@ describe('[F08] what the status of a request states is what its words give', () 
       ['quantity', (bill) => withAgain(bill, { quantity: 5 })],
       ['discount', (bill) => withAgain(bill, { discountPaise: DISCOUNT + 1_000 })],
       ['unitPrice', (bill) => withAgain(bill, { unitPricePaise: again.unitPricePaise + 1_000 })],
+      ['linePrice', (bill) => withAgain(bill, { linePricePaise: again.linePricePaise + 1_000 })],
       ['total', (bill) => ({ ...bill, totalPaise: bill.totalPaise + 1_000 })],
     ];
-    const found = new Map<Field, number>();
+    const found = new Set<Field>();
+    const foundOfTheNewLine = new Set<Field>();
     let without = 0;
     // The line off the bill among the removed lines, and among the lines with a quantity of zero.
     for (const place of [
@@ -901,15 +1030,19 @@ describe('[F08] what the status of a request states is what its words give', () 
               const given = CHANGED.filter(
                 ([, change]) => requestStatusAnswer(each, change(bill)) !== words,
               ).map(([field]) => field);
-              for (const field of given) found.set(field, (found.get(field) ?? 0) + 1);
+              const ofTheNewLine = lineToldOf(each, bill) === again.lineId;
+              for (const field of given) (ofTheNewLine ? foundOfTheNewLine : found).add(field);
               if (given.length === 0) without += 1;
-              expect(statedByStatus(each, bill), words).toEqual(given.map(questionOf));
+              expect(statedByStatus(each, bill), words).toEqual(
+                factsOf(statedAlone(given), each, bill),
+              );
             }
           }
         }
       }
     }
-    expect([...found.keys()].sort()).toEqual(['quantity', 'total']);
+    expect([...found].sort()).toEqual(['quantity', 'total']);
+    expect([...foundOfTheNewLine].sort()).toEqual(['discount', 'linePrice', 'quantity']);
     expect(without, 'statuses that state nothing').toBeGreaterThan(0);
   });
 
@@ -921,12 +1054,15 @@ describe('[F08] what the status of a request states is what its words give', () 
           const words = requestStatusAnswer(each, bill);
           const given = givenBy(words);
           seen.add(given.join(' and '));
-          expect(statedByStatus(each, bill), `${name}: ${words}`).toEqual(given.map(questionOf));
+          expect(statedByStatus(each, bill), `${name}: ${words}`).toEqual(
+            factsOf(given, each, bill),
+          );
         }
       }
     }
     expect(seen.has('quantity'), 'a total left out').toBe(true);
     expect(seen.has('quantity and total')).toBe(true);
+    expect(seen.has('linePrice and total')).toBe(true);
   });
 
   it('[F08] from a view that is not available, and with no request, nothing is stated, and the words give nothing', () => {

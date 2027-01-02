@@ -7,7 +7,8 @@ import { SkuSchema, type Sku } from '@hear-my-cart/contracts';
  * coffee comes twice, apart from each other, so that a caller hears an item come again.
  *
  * The list is the same for every demo and never changes. It is also all that the simulated cashier
- * may scan (`authority.ts`).
+ * may scan (`authority.ts`). A unit that it has added by a request stands for the next scan of that
+ * item, which is then left out (`actor/`).
  */
 export const SOLO_SCANS: readonly Sku[] = Object.freeze(
   ['COF-I', 'RIC', 'COF-I', 'BRD', 'TEA'].map((sku) => SkuSchema.parse(sku)),

@@ -1,3 +1,4 @@
+import { STANDARD_VARIANT } from '@hear-my-cart/domain/catalog';
 import type { Clock } from '@hear-my-cart/domain/kernel';
 import { DRAFT_EXPIRY_MS } from '@hear-my-cart/domain/requests';
 import type { BasketNotice, CallMessage, Consent } from '@hear-my-cart/server/voice/dialog';
@@ -21,6 +22,9 @@ function lineIdOf(facades: FakeFacades, sku: string) {
   if (line === null) throw new Error(`no ${sku} on the bill`);
   return line.lineId;
 }
+
+/** An item of the store that the sample bill does not hold. */
+const FILTER_COFFEE = { sku: 'COF-F', variant: STANDARD_VARIANT };
 
 let consentCount = 0;
 /** A consumed confirmation of the fake's call, as the consent gate would report it. */
@@ -222,6 +226,34 @@ describe('[F10] the fake facades for dialog tests', () => {
     );
     expect(facades.request.submit(stale)).toEqual({ ok: false, error: 'targetChanged' });
     expect(facades.requests.sent()).toHaveLength(0);
+  });
+
+  it('[F05] an addition whose item came on the bill and went off again sends nothing: its number is no longer the one that was read back', () => {
+    const facades = createFakeFacades({ clock: manualClock() });
+    const made = facades.draft.createAddition(FILTER_COFFEE, 1);
+    if (!made.ok) throw new Error('the draft was refused');
+    const { draft, targetVersion } = made.value;
+    expect(facades.draft.targetVersion(draft.draftId)).toBe(targetVersion);
+
+    facades.register.scan('COF-F');
+    expect(facades.draft.targetVersion(draft.draftId)).toBeNull();
+    facades.register.setQuantity('COF-F', 0);
+    expect(facades.draft.targetVersion(draft.draftId)).toBe(targetVersion + 1);
+    const late = consentFor(facades, { kind: 'draft', draftId: draft.draftId }, targetVersion);
+    expect(facades.request.submit(late)).toEqual({ ok: false, error: 'targetChanged' });
+    expect(facades.requests.sent()).toHaveLength(0);
+
+    // A new draft of the same item is bound to the number after the removed line.
+    const again = facades.draft.createAddition(FILTER_COFFEE, 1);
+    if (!again.ok) throw new Error('the draft was refused');
+    expect(again.value.targetVersion).toBe(targetVersion + 1);
+    const fresh = consentFor(
+      facades,
+      { kind: 'draft', draftId: again.value.draft.draftId },
+      again.value.targetVersion,
+    );
+    expect(facades.request.submit(fresh).ok).toBe(true);
+    expect(facades.requests.sent()).toHaveLength(1);
   });
 
   it('[F10] a withdrawal needs its own consent and only an unapproved request is withdrawn', async () => {

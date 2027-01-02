@@ -19,11 +19,11 @@ import { REMOVAL, absoluteTarget, proposalForTarget } from './relative.js';
  *
  *   1. the strict parse again: a kind outside the intent schema, a property it does not name or a
  *      value of the wrong type is refused, whichever provider answered;
- *   2. the requirements of each kind: an item question, a watch and every change name a
- *      reference, the total never does. What a listed question needs, its number included, is part
- *      of the intent schema (step 1);
- *   3. the quantity range: an absolute quantity is a whole number from 0 to 99, and a relative
- *      change a whole number from -99 to 99 other than zero;
+ *   2. the requirements of each kind: an item question, a watch, every change and an item to add
+ *      name a reference, the total never does. What a listed question needs, its number included,
+ *      is part of the intent schema (step 1);
+ *   3. the quantity range: an absolute quantity is a whole number from 0 to 99, a relative change a
+ *      whole number from -99 to 99 other than zero, and the count of an item to add from 1 to 99;
  *   4. membership: every reference, wherever the intent holds it, must be one that this request
  *      sent, so an invented reference never becomes a line, even when a provider calls it valid;
  * and then, once the application has checked the caller's own words, against the view as it is
@@ -81,7 +81,11 @@ export function meetsKindRequirements(intent: Intent): boolean {
     case 'quantityDraft':
     case 'relativeQuantityDraft':
     case 'removeDraft':
+    case 'addDraft':
       return named(intent.ref);
+    case 'topicDraft':
+      // Only the two topics that can be about an item carry a reference (the schema, step 1).
+      return intent.ref === undefined || named(intent.ref);
     case 'reviewDraft':
       return named(intent.ref) && (intent.subject === 'price' || intent.subject === 'discount');
     case 'several':
@@ -106,6 +110,13 @@ export function quantityInRange(intent: Intent): boolean {
         Number.isSafeInteger(intent.delta) &&
         intent.delta !== 0 &&
         Math.abs(intent.delta) <= MAX_QUANTITY
+      );
+    case 'addDraft':
+      // An addition of none is none: 1 to 99.
+      return (
+        Number.isSafeInteger(intent.quantity) &&
+        intent.quantity > MIN_QUANTITY &&
+        intent.quantity <= MAX_QUANTITY
       );
     case 'several':
       return intent.requests.every(quantityInRange);

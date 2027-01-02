@@ -1,11 +1,13 @@
-import type {
-  Basket,
-  CommandResult,
-  Request,
-  RequestCard,
-  RequestId,
-  RequestStatus,
-  Sku,
+import {
+  isAddition,
+  type AddItemRequest,
+  type Basket,
+  type CommandResult,
+  type Request,
+  type RequestCard,
+  type RequestId,
+  type RequestStatus,
+  type Sku,
 } from '@hear-my-cart/contracts';
 import { err, ok, type Result, type TimerHandle } from '@hear-my-cart/domain/kernel';
 
@@ -25,6 +27,12 @@ import type { CreateSimulatedCashier, SimulatedCashierRefusal, SoloAction } from
  *   by what it scanned and not by what is on the bill, so an item that the caller has had removed is
  *   not scanned again for that, and one still to come is scanned all the same. It scans nothing while
  *   a request is open, and nothing once the checkout is marked ready.
+ * - An item that it has added by a request is the one exception, since in the demo that packet has
+ *   come over the counter with it. For each unit that the request put on the bill, the next scan of
+ *   that item still to come in the list is left out, and the same signal goes on to the item after
+ *   it. So a tea that the caller asks for before the tea is scanned is on the bill once and not twice.
+ *   It counts the units once the card of the request shows it as verified, and never for an approval
+ *   alone. A unit for which the list has no scan left changes nothing.
  * - A scan that the register did not take leaves the place where it was, so the next `scanNext` tries
  *   the same item again. After `SCAN_TRIES` tries of one place that item is left out, and the list
  *   goes on with the next one: so the list always comes to its end, and a caller who is finished gets
@@ -107,6 +115,10 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
   let failedTries = 0;
   /** True while a scan is under way. */
   let scanning = false;
+  /** The addition approved last, until its card shows that the item is on the bill. */
+  let adding: AddItemRequest | null = null;
+  /** How many of the next scans of each item are left out, for units that a request has added. */
+  const added = new Map<Sku, number>();
   let closed = false;
 
   /** The error itself is left out: its text could name a request or a basket. */
@@ -172,8 +184,37 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
     // The acknowledgement gave the request a new version, or it was closed in the meantime.
     const now = cardOf(look()?.open ?? null);
     const decision = now?.requestId === open.requestId ? decisionOn(now) : null;
-    if (decision !== null) await ask(decision);
+    if (decision === null) return;
+    // Noted first: the card that shows the item on the bill can come before the answer does.
+    if (decision.type === 'ApplyRequest' && isAddition(open)) adding = open;
+    await ask(decision);
   }
+
+  /**
+   * Counts the units of the addition that this card shows as verified by its command. One that a scan
+   * still under way settled came with that scan, which has its own place in the list.
+   */
+  const noteAdded = ({ requestId, origin }: RequestCard): void => {
+    if (adding?.requestId !== requestId || origin !== 'COMMAND') return;
+    const { sku, quantity } = adding;
+    added.set(sku, (added.get(sku) ?? 0) + quantity);
+    adding = null;
+  };
+
+  /**
+   * The next item to scan, once those at the place in the list that a request has added were left out;
+   * undefined at the end of the list. While a scan is under way the item is the one of that scan.
+   */
+  const nextToScan = (): Sku | undefined => {
+    for (;;) {
+      const sku = SOLO_SCANS[place];
+      const units = sku === undefined ? 0 : (added.get(sku) ?? 0);
+      if (sku === undefined || units === 0 || scanning) return sku;
+      added.set(sku, units - 1);
+      place += 1;
+      failedTries = 0;
+    }
+  };
 
   const advance = ({ open }: Register): Result<null, SimulatedCashierRefusal> => {
     const card = cardOf(open);
@@ -222,7 +263,7 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
   }
 
   const scanNext = ({ basket, open }: Register): Result<null, SimulatedCashierRefusal> => {
-    const sku = SOLO_SCANS[place];
+    const sku = nextToScan();
     if (sku === undefined || basket.state === 'READY') return err('allScanned');
     if (open !== null) return err('requestOpen');
     if (!scanning) {
@@ -236,7 +277,7 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
 
   const reviewTotal = ({ basket, open }: Register): Result<null, SimulatedCashierRefusal> => {
     if (open !== null) return err('requestOpen');
-    if (place < SOLO_SCANS.length) return err('stillScanning');
+    if (nextToScan() !== undefined) return err('stillScanning');
     if (basket.state === 'READY') return err('alreadyReady');
     if (!readying) {
       readying = true;
@@ -258,6 +299,7 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
     const due = delivery === 'new' || (timer !== null && inbox?.requestId === card.requestId);
     stopTimer();
     inbox = card;
+    noteAdded(card);
     if (due && card.status === 'QUEUED') timer = scheduler.schedule(RECEIPT_DELAY_MS, receive);
   });
 

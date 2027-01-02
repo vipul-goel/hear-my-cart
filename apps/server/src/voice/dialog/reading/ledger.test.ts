@@ -447,6 +447,21 @@ describe('[T05] a line that tells a register write tells it whole', () => {
     expect(left(now, told)).toContain('COF-I 1, told 1');
   });
 
+  it('[T05] with the prices incomplete, the count of an item that came with the write leaves nothing but a discount that is there', () => {
+    const states: Question[] = [{ field: 'quantity', lineId: lineIdOf(coffee) }];
+    const now = sampleView({ pricesComplete: false });
+    const told = tellingStated(now, states, true)(NOTHING_TOLD);
+    expect(factsOf(told, coffee)).toEqual({ quantity: 2, linePricePaise: null, discountPaise: 0 });
+    expect(left(now, told)).not.toContain('COF-I 2, told 2');
+    // Once the price can be said it is left to tell, and an answer tells no more than its words.
+    expect(left(sampleView(), told)).toContain('COF-I 2, told 2');
+    expect(left(now, tellingStated(now, states, false)(NOTHING_TOLD))).toContain('COF-I 2, told 2');
+    const reduced = sampleWith(line(coffee, { discountPaise: 4_000 }), { pricesComplete: false });
+    const counted = tellingStated(reduced, states, true)(NOTHING_TOLD);
+    expect(factsOf(counted, coffee).discountPaise).toBeNull();
+    expect(left(reduced, counted)).toContain('COF-I 1, told 1');
+  });
+
   it('[T05] a discount that another write put on the line is left to tell, with the price', () => {
     // The cashier takes the offer up and declines the other request: the outcome names the count.
     const now = sampleWith(line(rice, { discountPaise: 4_000, version: 2 }));

@@ -9,6 +9,7 @@ import {
   LineIdSchema,
   QuantitySchema,
   RequestIdSchema,
+  VersionSchema,
   isAddition,
   isLineBound,
   isLineChange,
@@ -531,7 +532,17 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
   const targetNow = ({ draft: of }: DraftFacts): Version | null => {
     if (isLineBound(of)) return lines.find((line) => line.lineId === of.lineId)?.version ?? null;
     if (isPlainTopic(of)) return NO_LINE_TARGET_VERSION;
-    return activeLine(of.sku) === null ? NO_LINE_TARGET_VERSION : null;
+    return additionTarget(of.sku);
+  };
+
+  /**
+   * The number of an addition of this item now: one more than the number of lines the bill has ever
+   * had of it, removed ones included, and null while the item is on the bill.
+   */
+  const additionTarget = (sku: Sku): Version | null => {
+    if (activeLine(sku) !== null) return null;
+    const ever = lines.filter((line) => line.sku === sku).length;
+    return VersionSchema.parse(NO_LINE_TARGET_VERSION + ever);
   };
 
   /** The line a request is bound to, and what was expected of it. */
@@ -782,7 +793,7 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
           const made: AddItemDraftFacts = Object.freeze({
             draft: Object.freeze({ ...draftFields(), kind: 'addItem', sku, variant, quantity }),
             storeItem: storeItemOf(found),
-            targetVersion: NO_LINE_TARGET_VERSION,
+            targetVersion: additionTarget(sku) ?? NO_LINE_TARGET_VERSION,
           });
           draft = made;
           return ok(made);

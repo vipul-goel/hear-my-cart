@@ -909,7 +909,7 @@ describe('[T06][T12] help while a request waits and the bill cannot be checked',
     });
     await talk.h.settle();
     expect(talk.h.fresh()).toEqual([
-      'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.',
+      'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. You can also ask the cashier to add an item, or for help. To hear the keys, say, which keys.',
       'Instant coffee changed on the bill. Nothing was sent. You can ask for the change again to hear a new readback.',
     ]);
     expect(talk.h.callSession.gate.pending(), 'the request has ended').toBeNull();

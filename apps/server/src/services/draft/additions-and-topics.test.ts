@@ -135,22 +135,43 @@ describe('[F05] a draft that adds an item of the store', () => {
     expect(r.bench.cardsOf(LANE_A)).toHaveLength(1);
   });
 
-  it('[F05] an item that was taken off the bill can be added again', async () => {
+  it('[F05] an item that was taken off the bill can be added again, under the number after its removed line', async () => {
     const r = await rig();
     await r.setQuantity(TEA, 0);
     const facts = added(r.facade, TEA_BAGS, 1);
     expect(facts.storeItem.item.sku).toBe(TEA);
-    expect(r.facade.targetVersion(facts.draft.draftId)).toBe(NO_LINE_TARGET_VERSION);
+    // One line of tea was on the bill before: one more than that.
+    expect(facts.targetVersion).toBe(NO_LINE_TARGET_VERSION + 1);
+    expect(r.facade.targetVersion(facts.draft.draftId)).toBe(facts.targetVersion);
   });
 
-  it('[F05] has no target once the item has come on the bill, and has one again once it is taken off', async () => {
+  it('[F05] has no target once the item has come on the bill, and never again the one that was read back, also once it is taken off', async () => {
     const r = await rig();
     const facts = added(r.facade, FILTER_COFFEE, 1);
+    expect(facts.targetVersion).toBe(NO_LINE_TARGET_VERSION);
     await r.scan(FILTER_COFFEE.sku);
     expect(r.facade.targetVersion(facts.draft.draftId)).toBeNull();
     expect(r.facade.current()).toBe(facts);
     await r.setQuantity(FILTER_COFFEE.sku, 0);
-    expect(r.facade.targetVersion(facts.draft.draftId)).toBe(NO_LINE_TARGET_VERSION);
+    // The item came and went: the number now is not the one the draft's facts state.
+    const now = r.facade.targetVersion(facts.draft.draftId);
+    expect(now).toBe(NO_LINE_TARGET_VERSION + 1);
+    expect(now).not.toBe(facts.targetVersion);
+    expect(r.facade.current()).toBe(facts);
+  });
+
+  it('[F05] an item that came and went twice since the draft has a third number, and a new draft is bound to it', async () => {
+    const r = await rig();
+    const facts = added(r.facade, FILTER_COFFEE, 1);
+    for (const lines of [1, 2]) {
+      await r.scan(FILTER_COFFEE.sku);
+      expect(r.facade.targetVersion(facts.draft.draftId)).toBeNull();
+      await r.setQuantity(FILTER_COFFEE.sku, 0);
+      expect(r.facade.targetVersion(facts.draft.draftId)).toBe(NO_LINE_TARGET_VERSION + lines);
+    }
+    const again = added(r.facade, FILTER_COFFEE, 1);
+    expect(again.targetVersion).toBe(NO_LINE_TARGET_VERSION + 2);
+    expect(r.facade.targetVersion(again.draft.draftId)).toBe(again.targetVersion);
   });
 
   it('[F05] a change of any line of the bill leaves its target as it was', async () => {

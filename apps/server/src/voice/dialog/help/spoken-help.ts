@@ -15,6 +15,9 @@ import type { CallMode } from '../types.js';
  * now, no amount the store's data does not back, and nothing about the bill while it cannot be checked.
  * No entry names a key, and none asks something that a yes could be said to.
  *
+ * Where these leave room, help also says that the cashier can be asked to add an item, or for help
+ * (`ASK_TO_ADD_OR_FOR_HELP`): never while a request is open or the checkout is closed.
+ *
  * On a call that reads its bill aloud, help also says how to hear less of it, or every item again
  * (`READING`), and in a solo demo how the demo is ended (`FINISHED`, `FINISHED_LATER`). Three sentences
  * do not always hold both. While the simulated cashier still has items to scan, the reading comes
@@ -150,6 +153,16 @@ const FINISHED_LATER: HelpEntry = {
   words: () => TO_FINISH,
 };
 
+/**
+ * What else the cashier can be asked for: an item of the store to be added, and help. It needs no item
+ * on the bill. It is the last entry, so it is said only where the others leave room for it.
+ */
+export const ASK_TO_ADD_OR_FOR_HELP = 'You can also ask the cashier to add an item, or for help.';
+const CASHIER: HelpEntry = {
+  possible: (state) => checkoutOpen(state) && !state.requestOpen,
+  words: () => ASK_TO_ADD_OR_FOR_HELP,
+};
+
 /** What help says, in this order. */
 export const HELP_ENTRIES: readonly HelpEntry[] = Object.freeze([
   UNCHECKED,
@@ -160,6 +173,7 @@ export const HELP_ENTRIES: readonly HelpEntry[] = Object.freeze([
   FINISHED,
   READING,
   FINISHED_LATER,
+  CASHIER,
 ]);
 
 const sentencesIn = (words: string): number => words.match(/[.?!](?=\s|$)/gu)?.length ?? 0;

@@ -29,6 +29,11 @@ export interface Task {
   readonly parts: readonly Part[];
   /** The items its words fit: those on the bill when one of them is, otherwise those off it. */
   readonly items: readonly ItemId[];
+  /**
+   * True when its words fit its items by their counting unit alone: "a bag" is no bag of rice. Such
+   * words can go with a proposal about one of those items, and name no item by themselves.
+   */
+  readonly byUnit: boolean;
   /** True when it asks for something to be done, and does not take it back. */
   readonly asks: boolean;
   /** Those of its parts that it takes from the task beside it: "remove the bread and the tea". */
@@ -73,6 +78,28 @@ const saysWell = ({ kind, words }: Part): boolean =>
   !words.includes('not') &&
   !words.includes('too');
 
+/** True when one of these words is a word of the name of an item: a counting unit alone is none. */
+const holdsName = (items: readonly ItemWords[], naming: ReadonlySet<string>): boolean =>
+  items.some((item) => [...naming].some((word) => item.names.has(word)));
+
+/** True when the words name this item by a word of its name, and not by its counting unit alone. */
+export function namesByName(shelf: Shelf, naming: ReadonlySet<string>, id: ItemId): boolean {
+  return holdsName(
+    shelf.items.filter((item) => item.id === id),
+    naming,
+  );
+}
+
+/**
+ * True when a part goes on about one of these items by its counting unit alone: "filter coffee, two
+ * packets". The unit of an item on the bill does not take the words away from the item that is spoken
+ * of, also when that one is not on the bill.
+ */
+const countsByUnit = (part: Part, shelf: Shelf, items: readonly ItemId[]): boolean =>
+  part.naming.size > 0 &&
+  !holdsName(shelf.items, part.naming) &&
+  part.items.some((id) => items.includes(id));
+
 /** Gathers the parts into tasks by the items they name. */
 function gather(parts: readonly Part[], shelf: Shelf): readonly Gathering[] {
   const tasks: Gathering[] = [];
@@ -109,7 +136,10 @@ function gather(parts: readonly Part[], shelf: Shelf): readonly Gathering[] {
       task.parts.every(({ kind }) => kind !== 'request' && kind !== 'negation')
     ) {
       open(part, items);
-    } else if (task.items.some((id) => items.includes(id))) {
+    } else if (
+      task.items.some((id) => items.includes(id)) ||
+      countsByUnit(part, shelf, task.items)
+    ) {
       task.parts.push(part);
       for (const word of part.naming) task.naming.add(word);
       task.items = fitting(shelf, task.naming);
@@ -251,6 +281,8 @@ export function readSentence(said: Said, shelf: Shelf): Sentence {
     return {
       parts: [...taken, ...task.parts],
       items: task.items,
+      byUnit:
+        task.items.length > 0 && !task.items.some((id) => namesByName(shelf, task.naming, id)),
       asks: asking[index] === true || taken.length > 0,
       lent: taken,
     };
@@ -591,6 +623,13 @@ export interface OtherRequest {
   readonly what: 'quantity' | 'remove' | 'price' | 'discount' | null;
   /** The items its words fit. */
   readonly items: readonly ItemId[];
+  /** Where its task stands among the tasks of the words. */
+  readonly place: number;
+  /**
+   * True when its words fit the items by their counting unit alone (`Task.byUnit`). It names none of
+   * them, so it is told of without an item: "add a packet" is no request about the coffee.
+   */
+  readonly byUnit: boolean;
 }
 
 /** What the asking parts of a task ask for, each kind once, in the order said. */
@@ -628,7 +667,9 @@ const sideOf = (what: OtherRequest['what']): 'review' | 'quantity' =>
  * no target they are all the requests that name an item. A second kind of request for the target
  * counts too: "make the coffee one and check its price". It does so only beside words that ask for
  * what was taken up: when "check the price of the bread" is replied to with a removal, the check is
- * the one request there is, and no other one.
+ * the one request there is, and no other one. Words that fit an item by its counting unit alone name
+ * none: "remove the bread and add a bag" holds another request, and none about the rice
+ * (`OtherRequest.byUnit`).
  */
 export function otherRequests(
   sentence: Sentence,
@@ -646,15 +687,17 @@ export function otherRequests(
   return asking.flatMap((task) => {
     const kinds = asksFor(task, sentence);
     const known = kinds.filter((what) => what !== null);
+    const place = sentence.tasks.indexOf(task);
     if (!isOwn(task)) {
       if (task.items.length === 0) return [];
-      return (known.length > 0 ? known : kinds).map((what) => ({ what, items: task.items }));
+      const { items, byUnit } = task;
+      return (known.length > 0 ? known : kinds).map((what) => ({ what, items, place, byUnit }));
     }
     // Words that do not say what is wanted of the target speak of the request that was taken up.
     if (target === null || !holdsTaken) return [];
     return known
       .filter((what) => !isSameTask(what, taken))
-      .map((what) => ({ what, items: [target] }));
+      .map((what) => ({ what, items: [target], place, byUnit: false }));
   });
 }
 

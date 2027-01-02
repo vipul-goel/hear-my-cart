@@ -1116,7 +1116,11 @@ function wouldBePieces(
  * The answer
  * ------------------------------------------------------------------------------------------ */
 
-const NO_DATA = "I don't have that information.";
+/**
+ * The one short line for a question whose answer neither the bill nor the store's list holds. It is
+ * also what the call says before it offers to ask the cashier, and it holds no question mark.
+ */
+export const NO_DATA = "I don't have that information.";
 
 /** What neither the bill nor the store's list can tell, and what they can as they stand. */
 function noData(view: BasketFacts): Piece {

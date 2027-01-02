@@ -39,6 +39,7 @@ const QUESTIONS =
 const CHANGE = 'You can also ask the cashier for a change, for example, remove the bread.';
 const STATUS = 'You can also ask how your request stands.';
 const FINISHED = "When you are done, say, I'm finished.";
+const ADD_OR_HELP = 'You can also ask the cashier to add an item, or for help.';
 
 const helpOf = (...sentences: string[]): string => [...sentences, TO_HEAR_THE_KEYS].join(' ');
 
@@ -49,7 +50,7 @@ const on = (sku: string, spokenName: string): LineFacts => ({
 
 describe('[F03] help says what can be asked and done now', () => {
   it('[F03] items on the bill and no request open: a question and a change, each with an item that is on it, two different ones', () => {
-    expect(spokenHelpText(state())).toBe(helpOf(QUESTIONS, CHANGE));
+    expect(spokenHelpText(state())).toBe(helpOf(QUESTIONS, CHANGE, ADD_OR_HELP));
   });
 
   it('[F03] a request open: how it stands, in place of a change', () => {
@@ -113,7 +114,9 @@ describe('[F03] help says what can be asked and done now', () => {
   it('[F03] nothing more is scanned, or the bill cannot be checked: no word of the reading, and a demo is told how it ends', () => {
     const marked = sampleView({ state: 'READY' });
     for (const reads of [null, 'items', 'totals', 'nothing'] as const) {
-      expect(spokenHelpText(state({ reads, view: marked }))).toBe(helpOf(QUESTIONS, CHANGE));
+      expect(spokenHelpText(state({ reads, view: marked }))).toBe(
+        helpOf(QUESTIONS, CHANGE, ADD_OR_HELP),
+      );
       expect(spokenHelpText(state({ mode: 'solo', reads, view: marked }))).toBe(
         helpOf(QUESTIONS, CHANGE, FINISHED),
       );
@@ -129,6 +132,7 @@ describe('[F03] help says what can be asked and done now', () => {
     expect(spokenHelpText(state({ view: view() }))).toBe(
       helpOf(
         'No items are on your bill yet. Once one is scanned, you can ask about it or ask for a change.',
+        ADD_OR_HELP,
       ),
     );
     expect(
@@ -137,6 +141,7 @@ describe('[F03] help says what can be asked and done now', () => {
     ).toBe(
       helpOf(
         'No items are on your bill now. Once one is scanned, you can ask about it or ask for a change.',
+        ADD_OR_HELP,
       ),
     );
     expect(spokenHelpText(state({ view: view(), requestOpen: true })), 'a request open').toBe(
@@ -164,6 +169,7 @@ describe('[F03] help says what can be asked and done now', () => {
       helpOf(
         'You can ask about any item, for example, how much is the tea, or say, read the whole bill.',
         'You can also ask the cashier for a change, for example, remove the tea.',
+        ADD_OR_HELP,
       ),
     );
   });
@@ -174,6 +180,7 @@ describe('[F03] help says what can be asked and done now', () => {
       helpOf(
         'You can ask about any item, for example, how much is the tea, or say, read the whole bill.',
         'You can also ask the cashier for a change, for example, remove the instant coffee.',
+        ADD_OR_HELP,
       ),
     );
     const twice = [line(SKU.tea), line(SKU.tea, { lineId: line(SKU.rice).lineId })];
@@ -187,6 +194,7 @@ describe('[F03] help says what can be asked and done now', () => {
         helpOf(
           'You can ask about any item, for example, is the rice on my bill, or say, read the whole bill.',
           CHANGE,
+          ADD_OR_HELP,
         ),
       );
     }
@@ -209,14 +217,62 @@ describe('[F03] help says what can be asked and done now', () => {
   it('[F03] names with spaces around them, and a line with no name, make no broken sentence', () => {
     const lines = [on(SKU.coffee, '  '), on(SKU.rice, ' rice ')];
     expect(spokenHelpText(state({ view: view({ lines }) }))).toBe(
-      helpOf(QUESTIONS, 'You can also ask the cashier for a change, for example, remove the rice.'),
+      helpOf(
+        QUESTIONS,
+        'You can also ask the cashier for a change, for example, remove the rice.',
+        ADD_OR_HELP,
+      ),
     );
     expect(spokenHelpText(state({ view: view({ lines: [on(SKU.coffee, '')] }) }))).toBe(
       helpOf(
         'You can ask about any item, or say, read the whole bill.',
         'You can also ask the cashier for a change.',
+        ADD_OR_HELP,
       ),
     );
+  });
+});
+
+describe('[F03] help names what else the cashier can be asked for, where there is room', () => {
+  const sentences = (words: string): number => words.match(/[.?!](?=\s|$)/gu)?.length ?? 0;
+
+  it('[F03] a staffed call with items, and a bill with none: that the cashier can be asked to add an item, or for help, as the last thing before the keys', () => {
+    expect(spokenHelpText(state())).toBe(helpOf(QUESTIONS, CHANGE, ADD_OR_HELP));
+    expect(spokenHelpText(state({ view: view() }))).toContain(`${ADD_OR_HELP} ${TO_HEAR_THE_KEYS}`);
+  });
+
+  it('[F03] it never makes a fourth sentence: the reading and the end of a demo keep their room', () => {
+    for (const parts of [
+      { reads: 'items' },
+      { reads: 'totals' },
+      { mode: 'solo' },
+      { mode: 'solo', reads: 'items', moreToScan: true },
+    ] as const satisfies readonly Partial<HelpState>[]) {
+      const words = spokenHelpText(state(parts));
+      expect(words).not.toContain(ADD_OR_HELP);
+      expect(sentences(words)).toBe(4);
+    }
+    for (const reads of [null, ...READING_LEVELS]) {
+      for (const mode of ['staffed', 'solo'] as const) {
+        for (const shown of [sampleView(), view(), sampleView({ state: 'READY' })]) {
+          const words = spokenHelpText(state({ reads, mode, view: shown }));
+          expect(sentences(words)).toBeLessThanOrEqual(4);
+        }
+      }
+    }
+  });
+
+  it('[F03] not while a request is open, on a closed checkout, or while the bill cannot be checked: no other request can be made then', () => {
+    for (const parts of [
+      { requestOpen: true },
+      { requestOpen: true, view: view() },
+      { view: sampleView({ state: 'CLOSED' }) },
+      { view: view({ state: 'CLOSED' }) },
+      { view: UNAVAILABLE.stale },
+      { view: UNAVAILABLE.notLinked },
+    ] as const satisfies readonly Partial<HelpState>[]) {
+      expect(spokenHelpText(state(parts))).not.toContain(ADD_OR_HELP);
+    }
   });
 });
 
@@ -228,8 +284,9 @@ describe('[F03] help is a list of entries', () => {
   });
 
   it('[F03] one more entry is said after the others, when it is possible now', () => {
-    expect(spokenHelpText(state(), [...HELP_ENTRIES, extra(true)])).toBe(
-      helpOf(QUESTIONS, CHANGE, EXTRA),
+    // With a request open the entries of the list leave room for one more.
+    expect(spokenHelpText(state({ requestOpen: true }), [...HELP_ENTRIES, extra(true)])).toBe(
+      helpOf(QUESTIONS, STATUS, EXTRA),
     );
   });
 
@@ -242,7 +299,9 @@ describe('[F03] help is a list of entries', () => {
         return EXTRA;
       },
     };
-    expect(spokenHelpText(state(), [...HELP_ENTRIES, silent])).toBe(helpOf(QUESTIONS, CHANGE));
+    expect(spokenHelpText(state(), [...HELP_ENTRIES, silent])).toBe(
+      helpOf(QUESTIONS, CHANGE, ADD_OR_HELP),
+    );
     expect(asked).toBe(0);
   });
 

@@ -533,14 +533,23 @@ function statusFields(status: RequestStatus, outcome: Outcome) {
 }
 
 /**
- * A record of a request to add two packets of instant coffee, in a status, valid by the contracts
- * schema. Verified, the register showed a line of it with two packets; stale, with three.
+ * A record of a request to add two packets of instant coffee, or another item and number, in a
+ * status, valid by the contracts schema. Verified, the register showed a line of it with that number;
+ * stale, with one more, or with `shown`, which is null for a bill that has none of it any more.
  */
-export function additionRequest(status: RequestStatus, outcome: Outcome = {}): Request {
-  const { sku, variant } = item(SKU.coffee);
-  const quantity = 2;
-  const shown = status === 'VERIFIED' ? quantity : status === 'STALE' ? quantity + 1 : null;
-  const line = { lineId: lineIdOf(SKU.coffee), lineVersion: 1, discountPaise: 0 };
+export function additionRequest(
+  status: RequestStatus,
+  options: Outcome & {
+    readonly sku?: string;
+    readonly quantity?: number;
+    readonly shown?: number | null;
+  } = {},
+): Request {
+  const { sku: of = SKU.coffee, quantity = 2, shown = quantity + 1, ...outcome } = options;
+  const { sku, variant } = item(of);
+  const count = status === 'VERIFIED' ? quantity : shown;
+  const line = { lineId: lineIdOf(of), lineVersion: 1, discountPaise: 0 };
+  const settledFromTheBill = status === 'VERIFIED' || status === 'STALE';
   return RequestSchema.parse({
     ...statusFields(status, outcome),
     kind: 'addItem',
@@ -548,7 +557,9 @@ export function additionRequest(status: RequestStatus, outcome: Outcome = {}): R
     variant,
     quantity,
     sentAtRevision: 1,
-    observed: shown === null ? null : { revision: 2, activeLine: { ...line, quantity: shown } },
+    observed: settledFromTheBill
+      ? { revision: 2, activeLine: count === null ? null : { ...line, quantity: count } }
+      : null,
   });
 }
 
@@ -577,8 +588,10 @@ export function topicRequest(
 
 /**
  * Every request of a shape in a status: by command and by hand when verified, for each reason when
- * expired or failed, and for each topic. A topic about a line is about the line of instant coffee,
- * confirmed with and without a discount on it. Throws for a status the contracts refuse the shape.
+ * expired or failed, for each topic, and for an addition that is stale from a bill with more of the
+ * item than it asked for, with fewer and with none any more. A topic about a line is about the line
+ * of instant coffee, confirmed with and without a discount on it. Throws for a status the contracts
+ * refuse the shape.
  */
 export function moreRequests(shape: MoreShape, status: RequestStatus): readonly Request[] {
   const outcomes: readonly Outcome[] =
@@ -592,7 +605,9 @@ export function moreRequests(shape: MoreShape, status: RequestStatus): readonly 
   return outcomes.flatMap((outcome) => {
     switch (shape) {
       case 'an addition':
-        return [additionRequest(status, outcome)];
+        return status === 'STALE'
+          ? [3, 1, null].map((shown) => additionRequest(status, { shown }))
+          : [additionRequest(status, outcome)];
       case 'a topic about a line':
         return LINE_TOPICS.flatMap((topic) =>
           [0, 4_000].map((discountPaise) =>

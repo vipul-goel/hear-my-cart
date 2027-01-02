@@ -1,4 +1,5 @@
 import type { LineId, Request, RequestStatus } from '@hear-my-cart/contracts';
+import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 
 import type {
   BasketNotice,
@@ -9,12 +10,14 @@ import type {
   Question,
   SoloSignal,
   SoloSignalRefusal,
+  TopicToRaise,
   Unsubscribe,
 } from '../../../services/facade.js';
 import { statedByStatus, statedFrom, type SaidLine } from '../../session/facts/index.js';
 import { MAX_OUTCOME_REPLAYS } from '../../session/queue/index.js';
 import { fastestSpeakingMs } from '../../session/speaking-time.js';
 import {
+  SPEAKING_AT_MOST_MS,
   type CallFlow,
   type CollectedDigits,
   type Confirmation,
@@ -35,6 +38,7 @@ import {
 } from '../../session/types.js';
 import { reviewTotalWords, withTotalNow } from '../../templates/outcomes/index.js';
 import { STATUS_FALLBACK, queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
+import { NO_DATA } from '../../templates/query/open.js';
 import {
   BILL_LOST_WHILE_ASKED,
   READ_EVERY_ITEM,
@@ -88,6 +92,7 @@ import {
   type AlertsDialog,
   type Beside,
   type CallMode,
+  type CashierAsk,
   type DialogDeps,
   type DraftDialog,
   type GuidedKeyAction,
@@ -96,6 +101,7 @@ import {
   type HelpDialog,
   type KeyAction,
   type KeypadContext,
+  type OfferDropped,
   type PauseDialog,
   type ProposedChange,
   type Resolution,
@@ -523,6 +529,13 @@ import {
  * draft dialog's line then names the request that is gone, and as at every no that cancels, the
  * resolver ends its task (`Resolver.endTask`), so that a question back still open is not answered by
  * the next words.
+ *
+ * A question back ends with a confirmation. As soon as a confirmation is opened, by words or by keys
+ * (a readback of any request, an offer of the call, an offer to withdraw), a question that the
+ * resolver asked back before it is over, whatever becomes of that confirmation: the resolver ends its
+ * task (`noteWaiting`). Words such as "the filter one", said after that confirmation was answered,
+ * cancelled or left to lapse, are then not the answer to "Which coffee do you mean?" any more, and
+ * draft nothing. The question can be asked anew and answered then.
  *
  * The question again. While a confirmation is pending, the caller's words have its question read again
  * as a new reading, by the gate (`askAgain`, `ConsentGate.understood` with a reason), after whatever
@@ -1444,6 +1457,7 @@ const asksStatus = (questions: readonly OpenQuestion[]): boolean =>
 function heldBeside(resolution: Resolution): Beside | null {
   switch (resolution.kind) {
     case 'change':
+    case 'cashier':
     case 'clarify':
     case 'refuse':
     case 'recover':
@@ -1452,6 +1466,21 @@ function heldBeside(resolution: Resolution): Beside | null {
       return null;
   }
 }
+
+/**
+ * How long an offer of the call's own waits in silence, from the moment its message is known to have
+ * been played to its end (see "An offer of the call's own").
+ */
+export const OFFER_LAPSE_MS = 10_000;
+
+/** The topic of the one offer the call makes by itself: a question for the cashier about an item. */
+const OFFERED_TOPIC = 'itemQuestion';
+
+/**
+ * Said after the line that the call does not have an answer, while a request of the caller is open:
+ * no other request can be offered then.
+ */
+export const REQUEST_STILL_OPEN = 'Your request is still open.';
 
 /**
  * What a line is about, which decides whether it may name a key (see "When a line names a key"): a
@@ -1741,6 +1770,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const justAnswered = createJustAnswered(clock);
   /** What the confirmation that ended last without consent was for (`noteAnswer`). */
   let endedLast: ConfirmationSubject['kind'] | null = null;
+  /**
+   * The confirmation that the call saw waiting last (`noteWaiting`); null before the first. Another
+   * one was opened since (see "A question back ends with a confirmation").
+   */
+  let seenWaiting: ConfirmationId | null = null;
+  /** True once words were handed to the resolver: before that it can have asked nothing back. */
+  let resolverAsked = false;
   /**
    * The line that told that this confirmation was cancelled, by the id it was last queued under
    * (`sayCancelAgain`); null when it ended otherwise, or when no such line was queued.
@@ -2397,12 +2433,29 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
+   * A confirmation waits at the gate. One that the call has not seen waiting before was opened since,
+   * by words or by keys: the resolver ends its task, so that a question that it asked back before is
+   * not answered by later words (see "A question back ends with a confirmation"). A confirmation that
+   * the call has seen already changes nothing, however often it is read again, and a resolver that was
+   * never handed any words has no question to forget.
+   */
+  const noteWaiting = (id: ConfirmationId): void => {
+    if (id === seenWaiting) return;
+    seenWaiting = id;
+    if (!resolverAsked) return;
+    guard('resolver', () => {
+      resolver.endTask?.();
+    });
+  };
+
+  /**
    * Enters the confirmation context of a confirmation the gate holds, or leaves one that ended.
    * While one waits, the call counts no failures of its own (see "Failures in a row"), and goes on
-   * with no list (see "Shall I go on").
+   * with no list (see "Shall I go on"), and a question back of the resolver is over (`noteWaiting`).
    */
   const followGate = (target: FlowSession, pending: Confirmation | null): void => {
     if (pending !== null) {
+      noteWaiting(pending.id);
       noFailure();
       inSolo(() => {
         solo.notFinished?.();
@@ -3333,7 +3386,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * `gone` runs when the dialog has queued its line that names the request the new one replaces, which
    * comes right before the readback.
    */
-  const propose = (target: FlowSession, change: ProposedChange, gone?: () => void): CameTo => {
+  const proposeBy = (
+    target: FlowSession,
+    make: (session: FlowSession) => unknown,
+    gone?: () => void,
+  ): CameTo => {
     // Whatever comes of it, a caller who asks for a change is not finished yet.
     inSolo(() => {
       solo.notFinished?.();
@@ -3347,7 +3404,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
             // The dialog may keep the view, and what it queues later is no part of this change.
             if (proposing) gone();
           });
-    const made = watched.watch(() => draft.propose(change, forChange));
+    const made = watched.watch(() => make(forChange));
     proposing = false;
     if (made.threw) failed('propose');
     else if (draftMade(made.result)) saidBeforeReadback = watched.saidCount(target);
@@ -3355,6 +3412,481 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     if (made.threw || refusal === 'requestOpen') place(made.queued.said, 'menu');
     syncFromGate(target);
     return refusal === 'basketClosed' || refusal === 'notLinked' ? 'noCheckout' : null;
+  };
+
+  /** A change of a line, to the draft dialog (`proposeBy`). */
+  const propose = (target: FlowSession, change: ProposedChange, gone?: () => void): CameTo =>
+    proposeBy(target, (session) => draft.propose(change, session), gone);
+
+  /**
+   * The same for an item of the store to be added, and for a topic for the cashier, that the caller
+   * asked for (`DraftDialog.proposeAsk`): the draft dialog makes the draft and has it read back, and
+   * every rule of a change holds.
+   */
+  const proposeAsk = (target: FlowSession, asked: CashierAsk): CameTo =>
+    proposeBy(target, (session) => draft.proposeAsk?.(asked, session));
+
+  /* An offer of the call's own. */
+
+  /**
+   * The offer that the call has made and that may still wait: the timer of its silence (`wait`), the
+   * reading of it that its times are counted for (`reading`) and the place of that reading among the
+   * utterances sent (`readTo`, as `sentMs` was then), the timer of the time that this reading is
+   * allowed to take while its end is not reported (`allowance`) and when that time is over
+   * (`allowedUntil`), whether the next reading is one that the caller brought about (`acted`), whether
+   * a sign of the caller's voice has come since the reading that the times are counted for (`signed`),
+   * and the reading of it that was sent last, by what `lineSent` gave back for it, until that is
+   * reported as played to its end (`last`).
+   */
+  let offered: {
+    readonly target: FlowSession;
+    wait: TimerHandle | null;
+    reading: object | null;
+    readTo: number;
+    allowance: TimerHandle | null;
+    allowedUntil: number;
+    acted: boolean;
+    signed: boolean;
+    last: (() => void) | null;
+  } | null = null;
+
+  /**
+   * When the last sign of the caller came that reached the call as the bare fact alone
+   * (`CallFlow.callerActive`), by the call's clock; null before the first. The platform's report that
+   * the caller is speaking counts for `SPEAKING_AT_MOST_MS` after it, and no longer.
+   */
+  let callerSignAt: number | null = null;
+
+  /**
+   * When every utterance that was sent is over, by the estimate that errs long
+   * (`estimatedSpeakingMs`): the lines of the consent gate and of the session count here too, which
+   * `spokenBy` never holds. Only the time that a reading of an offer is allowed is taken from it.
+   *
+   * It is counted from the words, one utterance behind the other, until the call is told more. A
+   * report that an utterance was played to its end, or that utterances were cut off, says that
+   * these are over and that what was sent after them is said from then on (`utterancesOver`). So
+   * lines that were heard long ago are never counted in front of a reading again, and on a call
+   * that is told nothing the estimate stands as it is.
+   */
+  let sentUntil = 0;
+  /** How long every utterance sent so far takes to say, by the same estimate. */
+  let sentMs = 0;
+  /**
+   * `sentMs` as the utterance was sent that is known to be over and was sent last of those: it was
+   * reported as played to its end, or it was cut off.
+   */
+  let sentOverMs = 0;
+  /** For what `lineSent` gave back for an utterance, its place among those sent: `sentMs` then. */
+  const sentPlaces = new WeakMap<() => void, number>();
+
+  /**
+   * An utterance is being sent, whoever queued it: the time it takes is counted behind what was sent
+   * before it. Gives back when that was over, by the same estimate.
+   */
+  const utteranceSent = (sent: string | undefined): number => {
+    try {
+      const takes = sent === undefined ? 0 : estimatedSpeakingMs(sent);
+      const before = Math.max(sentUntil, clock.now());
+      sentUntil = before + takes;
+      sentMs += takes;
+      return before;
+    } catch {
+      return sentUntil;
+    }
+  };
+
+  /**
+   * The utterance at this place (`sentMs` as it was sent) is over, and so is every one that was sent
+   * before it: it was reported as played to its end, or it was cut off. What was sent after it is
+   * said from now on, and that is all the call still has to say. The reading of an offer among it is
+   * allowed its time anew (`offerAllowedAnew`). A place before one that is known to be over tells
+   * nothing new.
+   */
+  const utterancesOver = (upTo: number): void => {
+    if (upTo < sentOverMs) return;
+    try {
+      sentUntil = clock.now() + sentMs - upTo;
+    } catch {
+      // The estimate stays as it is.
+      return;
+    }
+    sentOverMs = upTo;
+    offerAllowedAnew();
+  };
+
+  /**
+   * Lines were cut off: they are no longer to be said, and neither is what was sent before them.
+   * Lines that were sent after them, as the answer to a key is before the platform reports what the
+   * key cut off, are still to come. When none of the lines is known here, nothing that was sent so
+   * far is taken to be still to come.
+   */
+  const utterancesCut = (lines: readonly (() => void)[]): void => {
+    const places = lines.flatMap((line) => sentPlaces.get(line) ?? []);
+    utterancesOver(places.length > 0 ? Math.max(...places) : sentMs);
+  };
+
+  /** True while the gate's pending confirmation is an offer of the call's own (`DraftDialog.offer`). */
+  const offerPends = (target: FlowSession, words?: string): boolean => {
+    try {
+      return draft.offer?.pending(target, words) === true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** Stops counting the silence after an offer. */
+  const stopOfferWait = (): void => {
+    const wait = offered?.wait ?? null;
+    if (offered !== null) offered.wait = null;
+    try {
+      wait?.cancel();
+    } catch {
+      // A timer that cannot be cancelled finds no offer waiting, or counts for the one that waits.
+    }
+  };
+
+  /** Stops waiting for the report that the latest reading of an offer was played to its end. */
+  const stopOfferAllowance = (): void => {
+    const allowance = offered?.allowance ?? null;
+    if (offered !== null) offered.allowance = null;
+    try {
+      allowance?.cancel();
+    } catch {
+      // A timer that cannot be cancelled finds another reading, or no offer, and does nothing.
+    }
+  };
+
+  /** Forgets the offer: nothing of it is counted any more. It ends nothing. */
+  const forgetOffer = (): void => {
+    stopOfferWait();
+    stopOfferAllowance();
+    offered = null;
+  };
+
+  /**
+   * A confirmation was consented or has ended: when the offer is no longer what the gate holds, its
+   * silence is no longer counted.
+   */
+  const offerOver = (): void => {
+    const held = offered;
+    if (held === null || offerPends(held.target)) return;
+    forgetOffer();
+  };
+
+  /**
+   * Drops the offer that waits, and nothing else: the draft dialog asks the gate to end it, and only
+   * when the gate's pending confirmation is such an offer (`DraftDialog.offer.drop`). It never sends,
+   * arms or reads anything, and never asks the request facade.
+   */
+  const dropOffer = (why: OfferDropped): void => {
+    const held = offered;
+    if (held === null) return;
+    forgetOffer();
+    guard('offer', () => {
+      draft.offer?.drop(why, held.target);
+    });
+  };
+
+  /**
+   * How much longer the platform's report that the caller is speaking keeps an offer from lapsing, in
+   * milliseconds; none when it reports no such thing. The report counts for `SPEAKING_AT_MOST_MS`
+   * after the last sign of the caller and no longer, since the report that they have stopped can be
+   * lost. The silence of the offer is counted from the moment the report has lost its force, so an
+   * offer never waits on a voice that says nothing.
+   */
+  const speakingKeepsOffer = (target: FlowSession): number => {
+    try {
+      if (target.paused() || target.input.callerSpeaking?.() !== true) return 0;
+      if (callerSignAt === null) return 0;
+      return Math.max(0, callerSignAt + SPEAKING_AT_MOST_MS + OFFER_LAPSE_MS - clock.now());
+    } catch {
+      return 0;
+    }
+  };
+
+  /**
+   * The silence after an offer has lasted its time. While the platform reports that the caller is
+   * speaking it is no silence: the words decide. That report holds the offer only for its own time
+   * after the caller's last sign (`speakingKeepsOffer`); then the offer lapses as in any silence.
+   */
+  const offerSilent = (): void => {
+    const held = offered;
+    if (held === null || over) return;
+    held.wait = null;
+    if (!offerPends(held.target)) {
+      forgetOffer();
+      return;
+    }
+    const kept = speakingKeepsOffer(held.target);
+    if (kept > 0) {
+      startOfferWait(kept);
+      return;
+    }
+    log({ event: 'offerLapsed' }, 'an offer of the call lapsed in silence');
+    handledAs('self', () => {
+      dropOffer('silence');
+    });
+  };
+
+  /** Counts the silence after an offer from now, in place of any count that runs. */
+  const startOfferWait = (ms: number = OFFER_LAPSE_MS): void => {
+    const held = offered;
+    if (held === null || over) return;
+    stopOfferWait();
+    try {
+      held.wait = scheduler.schedule(ms, offerSilent);
+    } catch {
+      // Without a timer the gate's own expiry ends the offer.
+      held.wait = null;
+    }
+  };
+
+  /**
+   * The caller asked to hear the offer again, in words or with the key 7, or gave an answer that did
+   * not count, after which the gate asks again. That is no silence, so a count that runs starts
+   * again, and the next reading of the offer is one that the caller brought about (`offerRead`).
+   */
+  const offerActed = (): void => {
+    const held = offered;
+    if (held === null || over) return;
+    held.acted = true;
+    if (held.wait !== null) startOfferWait();
+  };
+
+  /**
+   * A sign of the caller while an offer waits, with no words and no key that the call was given: it
+   * is no silence, so the ten seconds are counted from this sign, and that is all. The next reading
+   * of the offer is not one that the caller asked for: the gate may read the question again by
+   * itself after a sound, and the offer still ends ten seconds after the last sign. While the message
+   * may still be playing, by the time it was allowed, the offer is not given up before that time is
+   * over. Before the first reading was sent there is nothing to count.
+   */
+  const offerSigned = (): void => {
+    const held = offered;
+    if (held === null || over || held.reading === null) return;
+    held.signed = true;
+    let allowed = 0;
+    try {
+      allowed = held.allowance === null ? 0 : held.allowedUntil - clock.now();
+    } catch {
+      allowed = 0;
+    }
+    startOfferWait(Math.max(OFFER_LAPSE_MS, allowed));
+  };
+
+  /**
+   * Lines of the call were cut off. When the reading of the offer that was sent last is among them,
+   * the caller has not heard the question to its end: the gate reads it again, and that reading is
+   * the one that the times are counted for, as after anything that the caller asked for.
+   *
+   * A reading that was sent before the last one says nothing of it. The platform reports what a key
+   * cut off only after the call has answered the key, and by then the question has often been sent
+   * again: that reading is the one the times are counted for already, and one that the gate repeats
+   * by itself later starts nothing again.
+   */
+  const offerCut = (lines: readonly (() => void)[]): void => {
+    const held = offered;
+    if (held === null || over) return;
+    if (held.last !== null && lines.includes(held.last)) held.acted = true;
+  };
+
+  /**
+   * Allows the reading that the times of the offer are counted for this long from now, in place of
+   * any time that runs for it. When the time is over and no end of the reading was reported, the
+   * silence counts from there, unless a sign of the caller has started the count meanwhile
+   * (`offerSigned`).
+   */
+  const allowOfferReading = (ms: number): void => {
+    const held = offered;
+    if (held === null) return;
+    const { reading } = held;
+    stopOfferAllowance();
+    try {
+      held.allowedUntil = clock.now() + ms;
+      held.allowance = scheduler.schedule(ms, () => {
+        if (offered !== held || held.reading !== reading) return;
+        held.allowance = null;
+        // A count that a sign of the caller has started meanwhile goes on as it runs.
+        if (!over && offerPends(held.target) && held.wait === null) startOfferWait();
+      });
+    } catch {
+      // Without that timer only a report of the end starts the count, and the gate's own expiry ends
+      // an offer that gets none.
+      held.allowance = null;
+    }
+  };
+
+  /**
+   * More is known of what the call still has to say (`utterancesOver`), while the time that the
+   * reading of the offer is allowed still runs: it is allowed what was sent after the utterance
+   * that is over, up to its own end, counted from now. That can be sooner than it was, as when the
+   * platform reports that a key cut off the message before it, and later, as when a line before it
+   * was played to its end later than its words were estimated to take.
+   *
+   * A reading that is over itself is allowed nothing here: its end is counted from where that is
+   * told (`offerRead`, `offerCut`). Once the time has run out, the count that it started is left as
+   * it runs.
+   */
+  const offerAllowedAnew = (): void => {
+    const held = offered;
+    if (held === null || over || held.reading === null || held.allowance === null) return;
+    if (held.readTo <= sentOverMs) return;
+    allowOfferReading(held.readTo - sentOverMs);
+  };
+
+  /**
+   * An utterance is being sent; `before` is when what was sent before it is over (`utteranceSent`).
+   * When it is a reading of the offer that waits, what is given back counts the silence from the
+   * moment that reading is reported as played to its end. Null for every other utterance: the gate's
+   * own line in a silence, and any other line, leave the count as it runs.
+   *
+   * The first reading, and every reading that the caller brought about, is the one that the times are
+   * counted for: the silence is no longer counted, and only this reading counts from here. The caller
+   * brings one about by asking to hear the question again, in words or with the key 7, by an answer
+   * that did not count, after which the gate asks again (`offerActed`), and by cutting the message
+   * off before its end (`offerCut`). Many calls are never told that a line was played to its end, and
+   * an offer that nobody asked for must not wait on that report: the reading is allowed the time that
+   * its words take by the estimate that errs long (`estimatedSpeakingMs`), after everything that was
+   * sent or said before it and is still to be heard (`utteranceSent`, `spokenBy`), and when no report
+   * has come by then the silence counts from there, unless a sign of the caller has started the count
+   * meanwhile (`offerSigned`). While that time runs it follows what the call is told of the lines
+   * before the reading (`offerAllowedAnew`). A report that comes later counts it again from the report.
+   *
+   * Any other reading that is sent again is the gate's own, said because it could not tell that the
+   * one before was played to its end, or after a sound of the caller that held no words. It starts
+   * nothing again: the time allowed and the count go on as they run, so that on a call that is never
+   * told the end of a line the offer ends 10 seconds after the time its first reading takes, and after
+   * a sound 10 seconds after the caller's last sign. A report that this reading was played to its end
+   * counts the silence from there only while no sign of the caller has come since the reading that
+   * the times are counted for: after a sign, the silence is counted from that sign alone.
+   *
+   * The allowance, like the count, only ever leads to the offer being dropped (`offerSilent`): it arms
+   * nothing, and no yes and no key counts because of it.
+   */
+  const offerRead = (sent: string | undefined, before: number): (() => void) | null => {
+    const held = offered;
+    if (held === null || sent === undefined || !offerPends(held.target, sent)) return null;
+    if (held.reading !== null && !held.acted) {
+      const repeated = held.reading;
+      return () => {
+        if (offered !== held || held.reading !== repeated || !offerPends(held.target)) return;
+        if (held.signed) return;
+        stopOfferAllowance();
+        startOfferWait();
+      };
+    }
+    stopOfferWait();
+    stopOfferAllowance();
+    const reading = {};
+    held.reading = reading;
+    // Its place among the utterances sent: it has just been counted as one (`utteranceSent`).
+    held.readTo = sentMs;
+    held.acted = false;
+    held.signed = false;
+    const latest = (): boolean =>
+      offered === held && held.reading === reading && offerPends(held.target);
+    try {
+      const now = clock.now();
+      allowOfferReading(Math.max(spokenBy, before, now) + estimatedSpeakingMs(sent) - now);
+    } catch {
+      // Without that timer only a report of the end starts the count, and the gate's own expiry ends
+      // an offer that gets none.
+      held.allowance = null;
+    }
+    return () => {
+      if (!latest()) return;
+      stopOfferAllowance();
+      startOfferWait();
+    };
+  };
+
+  /**
+   * The question of a sentence that asked one thing, which neither the bill nor the store's list can
+   * answer: the topic to offer, or null when no offer is made. None is made:
+   * - for any other sentence: more questions, or a question that can be answered;
+   * - while a confirmation waits, or when that cannot be told;
+   * - while a request of the caller is open, or when that cannot be told;
+   * - while the bill cannot be checked, the call has no basket, or the checkout is closed;
+   * - while speech is paused.
+   * The topic is about the line when the question names exactly one item that has a line on the
+   * bill, and about no item in every other case.
+   */
+  const topicToOffer = (
+    target: FlowSession,
+    { questions, more }: Pick<Beside, 'questions' | 'more'>,
+  ): TopicToRaise | null => {
+    const [only] = questions;
+    if (only === undefined || questions.length !== 1 || more || only.ask !== 'noData') return null;
+    if (draft.offer === undefined || !nothingPending(target) || pausedNow(target)) return null;
+    if (!mayAskCashier(facades.request)) return null;
+    const view = viewNow();
+    if (!view.available || view.state === 'CLOSED') return null;
+    const [item] = only.items;
+    const line =
+      item === undefined || only.items.length !== 1
+        ? undefined
+        : view.lines.find(
+            (candidate) =>
+              candidate.quantity > 0 &&
+              candidate.item.sku === item.sku &&
+              candidate.item.variant === item.variant,
+          );
+    return { topic: OFFERED_TOPIC, lineId: line?.lineId ?? null };
+  };
+
+  /**
+   * The same one question while a request of the caller is open: no offer is made, and in place of
+   * what the call can tell it says that it does not have the answer and that the request is still
+   * open. The second sentence is said only while a request is open as the line is sent. True when the
+   * line was queued; false for any other sentence, while a confirmation waits (the answer is then
+   * given as ever, and the question that waits is read again), and when no request is open or that
+   * cannot be told.
+   */
+  const lacksAnswerWhileOpen = (
+    target: FlowSession,
+    { questions, more }: Pick<Beside, 'questions' | 'more'>,
+  ): boolean => {
+    const [only] = questions;
+    if (only === undefined || questions.length !== 1 || more || only.ask !== 'noData') return false;
+    if (!nothingPending(target)) return false;
+    const open = (): boolean => {
+      try {
+        return facades.request.open() !== null;
+      } catch {
+        return false;
+      }
+    };
+    if (!open()) return false;
+    say(target, () => (open() ? `${NO_DATA} ${REQUEST_STILL_OPEN}` : NO_DATA));
+    return true;
+  };
+
+  /**
+   * Makes the offer: the draft dialog makes the draft of the topic and opens its confirmation, whose
+   * reading says first that the call does not have the answer. True when it was opened. A draft that
+   * was refused leaves nothing behind, and the question is then answered as it is without an offer.
+   */
+  const offer = (target: FlowSession, topic: TopicToRaise): boolean => {
+    const opened = watched.watch(() => draft.offer?.open(topic, target) === true);
+    if (opened.threw) failed('offer');
+    const made = !opened.threw && opened.result;
+    if (made) {
+      saidBeforeReadback = watched.saidCount(target);
+      forgetOffer();
+      offered = {
+        target,
+        wait: null,
+        reading: null,
+        readTo: 0,
+        allowance: null,
+        allowedUntil: 0,
+        acted: false,
+        signed: false,
+        last: null,
+      };
+    }
+    syncFromGate(target);
+    return made;
   };
 
   /**
@@ -4124,6 +4656,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         return null;
       case 'change':
         return propose(target, resolution.change);
+      case 'cashier':
+        // A draft dialog that can read neither back leaves the call with nothing it can do for it.
+        if (draft.proposeAsk === undefined) {
+          sayResolution(target, UNSUPPORTED);
+          return null;
+        }
+        return proposeAsk(target, resolution.asked);
       case 'watch': {
         const { lineId } = resolution;
         const { queued } = watched.watch(() => {
@@ -4170,9 +4709,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         return null;
       case 'clarify':
         return askBack(target, resolution) ? 'askedBack' : null;
-      case 'questions':
+      case 'questions': {
+        // One question that the data cannot answer: the short line and the offer to ask the cashier,
+        // in one message. Where no offer is made the question is answered as every other.
+        const topic = topicToOffer(target, resolution);
+        if (topic !== null && offer(target, topic)) return null;
+        if (lacksAnswerWhileOpen(target, resolution)) return null;
         answerOpen(target, resolution);
         return null;
+      }
       case 'refuse':
       case 'recover':
         sayResolution(target, resolution, nth);
@@ -4283,6 +4828,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       failed('resolve');
       return false;
     }
+    resolverAsked = true;
     const stop = startWaitingLine(scheduler, target, live);
     stopWaiting = stop;
     withResolver = live;
@@ -4613,6 +5159,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     arrival: Arrival,
     list: ListPlace | null,
   ): boolean => {
+    // An offer of the call's own that waits: words that are no yes and no no to it drop it, with no
+    // word about it, and are answered as if nothing had waited. A caller who asks to hear it again,
+    // or which keys answer it, asks about the offer: it stays, and the gate reads it again.
+    if (offered !== null) {
+      const command = callCommand(turn.text);
+      if (command !== 'repeat' && command !== 'keys') dropOffer('words');
+      else offerActed();
+    }
     syncFromGate(target);
     const begunBefore = turn.begunBefore === true || afreshUnknown;
     afreshUnknown = false;
@@ -5218,6 +5772,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     key(key: DtmfKey, session: FlowSession): void {
       if (over) return;
       inputCame('key');
+      offerActed();
       forgetAnswer();
       try {
         const target = watched.viewOf(session);
@@ -5329,6 +5884,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       answerToCome?: () => () => void,
     ): void {
       if (over) return;
+      offerOver();
       const target = watched.viewOf(session);
       // The confirmation is over: the call's own count of failures starts at none.
       noFailure();
@@ -5371,6 +5927,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       session: FlowSession,
     ): void {
       if (over) return;
+      offerOver();
       endedLast = confirmation.subject.kind;
       confirmationIsOver(confirmation);
       const target = watched.viewOf(session);
@@ -5405,6 +5962,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void {
       if (over) return;
       inputCame('key');
+      // A key after which the gate reads the question again is no silence, and that reading of an
+      // offer is counted for anew: the 7, a 1 that the gate held, a key at which the gate cannot
+      // tell that the message was played to its end, and a key that came before the question could
+      // be answered, which may be a 1 that was pressed too early. A key that the gate took at a
+      // question that could be answered and did nothing for (`ignored`: not 1, 2, 7 or the star) is
+      // no answer and asks for nothing: the time of an offer goes on as it runs.
+      if (result !== 'ignored') offerActed();
       noteAnswer(result, session);
       // The key ended the confirmation: the lines of that consent or end, reported just before,
       // answer a key.
@@ -5436,6 +6000,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     ): void {
       if (over) return;
       inputCame('words');
+      offerActed();
       noteAnswer(result, session);
       // The answer ended the confirmation: the lines of that consent or end, reported just before,
       // answer words.
@@ -5544,6 +6109,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     callerActive(): void {
       if (over) return;
       callerActed(true);
+      try {
+        callerSignAt = clock.now();
+      } catch {
+        // Without the time, a report that the caller is speaking holds nothing (`speakingKeepsOffer`).
+        callerSignAt = null;
+      }
+      // A sign of the caller is no silence: the time of an offer that waits is counted from it.
+      offerSigned();
       reading?.caller('sound');
       if (withResolver?.isCurrent() === false) {
         withResolver = null;
@@ -5585,7 +6158,16 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       const counted = saidUnsent;
       saidUnsent = false;
       const place = reading?.sent(sent);
+      // A reading of an offer of the call's own: its silence is counted from the end of this line.
+      const sentBefore = utteranceSent(sent);
+      const sentTo = sentMs;
+      const offerPlayed = over ? null : offerRead(sent, sentBefore);
+      const offerHeld = offerPlayed === null ? null : offered;
       const isOver = (): void => {
+        // It was played to its end, so what was sent after it is said from here (`utterancesOver`).
+        if (!over) utterancesOver(sentTo);
+        if (offerHeld?.last === isOver) offerHeld.last = null;
+        if (!over) offerPlayed?.();
         if (place !== undefined) reading?.finished(place);
         tellHeard(ends);
         heardLines.finished(heardTo, counted);
@@ -5599,16 +6181,28 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       if (place !== undefined) {
         sentUtterances.set(isOver, { place, heardTo, upTo: itself ? upTo : null });
       }
+      sentPlaces.set(isOver, sentTo);
+      // A reading of the offer that waits: the one sent last, known by this until it is reported as
+      // played to its end (`offerCut`).
+      if (offerHeld !== null) offerHeld.last = isOver;
       return isOver;
     },
 
     /**
      * Lines of the call were cut off, or refused by the platform: the reading of the bill says again
      * what they held of it, and the next item is not kept waiting for what was cut off (`heard-by.ts`).
-     * A review total among them is said again (`reviewCut`). Nothing else is done for it, since the
-     * queue, the gate and the session have done their part, and a report is no input.
+     * A review total among them is said again (`reviewCut`), and when the reading of an offer of the
+     * call's own that was sent last is among them, the next reading of it is counted for anew
+     * (`offerCut`). Nothing else is done for it, since the queue, the gate and the session have done
+     * their part, and a report is no input.
      */
     linesCut({ by, lines }: LinesCut): void {
+      // What the caller cut off is no longer to be said, and what was sent after it is said from
+      // here. A line that the platform refused says nothing of what was sent before it.
+      if (!over && by !== 'refused') {
+        utterancesCut(lines);
+        offerCut(lines);
+      }
       if (over || reading === undefined) return;
       const cut = lines.flatMap((line) => sentUtterances.get(line) ?? []);
       forgetSaidSince((said) => cut.some(({ upTo }) => upTo === said.upTo));
@@ -5635,6 +6229,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       });
       wordlessSound.stop();
       lostQuestion.stop();
+      forgetOffer();
       reading?.stop();
       listLeft = null;
       stopSoloDialog();
