@@ -21,8 +21,10 @@ import { AGENT_ENDED, CHECK_RICE, HOW_MANY, MAKE_IT_ONE, agent } from './helpers
 import { APPLIED, GUARD_MS, expectNothingSent, openShop } from './helpers/shop.js';
 
 /*
- * The main run of docs/DEMO_PLAN.md, section 3, with the caller's side typed: every line of the
- * terminal, and what the cashier's screen holds at each step.
+ * A staffed run with the caller's side typed: every line of the terminal, and what the cashier's
+ * screen holds at each step. It follows an earlier main run of docs/DEMO_PLAN.md, section 3: the
+ * lane starts with the sample bill, the caller uses keys, and the second request is the rice
+ * discount, which the plan now gives as an option.
  */
 
 describe('[T10] [T11] the staffed path, typed at a terminal', () => {
@@ -32,7 +34,7 @@ describe('[T10] [T11] the staffed path, typed at a terminal', () => {
     expect(cashier.quantityOf(ITEMS.coffee)).toBe(2);
     const person = await shop.dial();
 
-    // Steps 2 to 7. Nothing of the bill is said before both sides have confirmed.
+    // Nothing of the bill is said before both sides have confirmed.
     expect(await cashier.issueCode()).toEqual(APPLIED);
     await person.presses('2', CODE_PROMPT);
     await person.presses(cashier.code(), laneReadback(cashier.lane));
@@ -47,7 +49,7 @@ describe('[T10] [T11] the staffed path, typed at a terminal', () => {
     // The call reads the whole bill by itself, and then the total.
     await person.sees(...agent(...SAMPLE_READ));
 
-    // Steps 8 to 10: the question, the readback, and a 1 once it has been shown.
+    // The question, the readback, and a 1 once it has been shown.
     await person.says(HOW_MANY, TWO_COFFEES);
     await person.says(MAKE_IT_ONE, COFFEE_READBACK);
     await person.seesNothingFor(GUARD_MS);
@@ -70,14 +72,12 @@ describe('[T10] [T11] the staffed path, typed at a terminal', () => {
     expect(cashier.quantityOf(ITEMS.coffee)).toBe(2);
     expect(cashier.bill().totalPaise).toBe(114_000);
 
-    // Step 11.
     expect(await cashier.approve()).toEqual(APPLIED);
     await person.sees(...agent(billNowShows('one packet', 90_000)));
     expect(cashier.quantityOf(ITEMS.coffee)).toBe(1);
     expect(cashier.bill().totalPaise).toBe(90_000);
     expect(cashier.card()).toMatchObject({ status: 'VERIFIED', origin: 'COMMAND', actions: [] });
 
-    // Steps 12 and 13.
     await person.says(CHECK_RICE, RICE_READBACK);
     await person.seesNothingFor(GUARD_MS);
     expect(cashier.cards()).toHaveLength(1);
@@ -101,7 +101,6 @@ describe('[T10] [T11] the staffed path, typed at a terminal', () => {
     expect(cashier.bill().totalPaise).toBe(86_000);
     expect(cashier.card()).toMatchObject({ status: 'VERIFIED', origin: 'COMMAND', actions: [] });
 
-    // Steps 14 and 15.
     expect(await cashier.ready()).toEqual(APPLIED);
     await person.sees(...agent(reviewTotal(86_000)));
     expect(cashier.bill()).toMatchObject({ state: 'READY', totalPaise: 86_000 });
