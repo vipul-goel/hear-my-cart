@@ -2,13 +2,17 @@ import type { RequestTopic } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { HOW_TO_ANSWER, MODES, callOn, heardOut } from './call-open-support.js';
-import { callCashier, expectNothingDrafted } from './more-requests-open-support.js';
+import {
+  callCashier,
+  expectAskedAgain,
+  expectNothingDrafted,
+} from './more-requests-open-support.js';
 import { labelOf, proposing, skuOf, type ItemName } from './open-support.js';
 
 /*
  * A call for the cashier that the words of the caller do not bear out (docs/TEST_PLAN.md, T04;
  * docs/FEATURES.md, F04): words that only confirm or approve ask for nothing, and a request for help
- * names no item that the caller did not name.
+ * about another item than the one that the caller names is not read back.
  */
 
 describe('[T04] words that only confirm or approve are no request for the cashier', () => {
@@ -29,8 +33,13 @@ describe('[T04] words that only confirm or approve are no request for the cashie
   );
 });
 
-describe('[T04] the item of a request for help is one that the words name', () => {
-  it.each<{ words: string; topic: RequestTopic; named: ItemName; proposed: ItemName }>([
+describe('[T04] the item of a request for help is the one that the model refers to, and only when the words bear it out', () => {
+  const NAMING: readonly {
+    words: string;
+    topic: RequestTopic;
+    named: ItemName;
+    proposed: ItemName;
+  }[] = [
     { words: 'is the tea strong, ask him', topic: 'itemQuestion', named: 'tea', proposed: 'rice' },
     {
       words: 'i have a question for the cashier about the tea',
@@ -44,24 +53,32 @@ describe('[T04] the item of a request for help is one that the words name', () =
       named: 'bread',
       proposed: 'rice',
     },
-  ])(
-    '[T04] "$words" is about the $named or about no item, when the model refers to the $proposed',
-    async ({ words, topic, named, proposed }) => {
+  ];
+
+  it.each(NAMING)(
+    '[T04] [T06] "$words" is asked for again, and a 1 or a yes after it sends nothing, when the model refers to the $proposed and not to the $named',
+    async ({ words, topic, proposed }) => {
       const call = await callOn('sample');
-      const heard = await call.say(words, proposing(callCashier(topic, proposed)));
+      await expectAskedAgain(call, await call.say(words, proposing(callCashier(topic, proposed))));
+    },
+  );
+
+  it.each(NAMING)(
+    '[T04] "$words" is about the $named and sent by the yes, when the model refers to the $named',
+    async ({ words, topic, named }) => {
+      const call = await callOn('sample');
+      const heard = await call.say(words, proposing(callCashier(topic, named)));
       expect(heard).toHaveLength(1);
       const [question = ''] = heard;
       expect(question).toMatch(/^Ask the cashier\b/);
       expect(question.endsWith(`?${HOW_TO_ANSWER}`), question).toBe(true);
-      expect(question).not.toMatch(new RegExp(`\\b${labelOf(proposed)}\\b`, 'i'));
-      expect(question).toMatch(new RegExp(`\\b(?:${labelOf(named)}|item)\\b`, 'i'));
+      expect(question).toMatch(new RegExp(`\\b${labelOf(named)}\\b`, 'i'));
       await heardOut(call);
+      expect(call.done().sent, 'sent before the yes').toBe(0);
       await call.say('Yes.');
-      const sent = call.h.fakes.requests.sent();
-      expect(sent).toMatchObject([{ kind: 'topic', topic }]);
-      const wrong = call.h.fakes.register.line(skuOf(proposed))?.lineId;
-      expect(wrong).toBeDefined();
-      expect(JSON.stringify(sent)).not.toContain(JSON.stringify(wrong));
+      const lineId = call.h.fakes.register.line(skuOf(named))?.lineId;
+      expect(lineId).toBeDefined();
+      expect(call.h.fakes.requests.sent()).toMatchObject([{ kind: 'topic', topic, lineId }]);
     },
   );
 });

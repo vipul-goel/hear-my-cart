@@ -115,11 +115,11 @@ describe('[T04] the answer names one of the two', () => {
     await expectReadBackAndSent(call, heard, 'filter', 1);
   });
 
-  it('[T04] the other coffee than the one named is never read back', async () => {
+  it('[T04] the other coffee than the one named is never read back, and neither is the one named, which was not proposed', async () => {
     const call = await askedWhich();
     const heard = await call.say('the filter one', proposing(add('coffee')));
     expect(heard).not.toEqual([]);
-    expect(heard.join(' ')).not.toMatch(/Ask the cashier to add .*\binstant coffee\b/);
+    expect(heard.join(' ')).not.toMatch(READS_AN_ADDITION);
     expect(call.done().sent).toBe(0);
   });
 });

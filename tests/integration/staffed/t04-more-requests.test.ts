@@ -13,6 +13,7 @@ import {
   inventedItemAnswer,
   openParty,
   openWorld,
+  plainAnswer,
   type OpeningBill,
   type Party,
   type World,
@@ -212,7 +213,7 @@ describe('[T04] which item is to be added', () => {
     async (words) => {
       const call = await askedWhich();
       const { world, caller } = call;
-      world.model.whenAsked(words, byItsWords);
+      world.model.whenAsked(words, plainAnswer({ kind: 'clarify' }));
       expect(await caller.say(words)).toEqual(["Sorry, I didn't catch that. Please say it again."]);
       await expectNothingDrafted(call);
     },

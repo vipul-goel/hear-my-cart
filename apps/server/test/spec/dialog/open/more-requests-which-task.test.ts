@@ -135,11 +135,12 @@ describe('[T04] after words that ask for no coffee, for one on a condition, or f
 });
 
 describe('[T04] a number said of another item is not the number of the coffee', () => {
-  const REPLIES: readonly Put[] = [
-    ...NO_REQUEST_FOUND,
+  const REPLIES: readonly (Put & { readonly proposesIt: boolean })[] = [
+    ...NO_REQUEST_FOUND.map((put) => ({ ...put, proposesIt: false })),
     ...[0, 1].map((number) => ({
       how: `an addition of it with the number ${String(number)}`,
       answers: proposing(add('filter', number)),
+      proposesIt: true,
     })),
   ];
 
@@ -150,12 +151,14 @@ describe('[T04] a number said of another item is not the number of the coffee', 
       'Add two boxes of tea and a coffee.',
     ].flatMap((task) => REPLIES.map((put) => ({ task, ...put }))),
   )(
-    '[T04] after "$task", "The filter one." is never read back as two, when the model gives $how',
-    async ({ task, answers }) => {
+    '[T04] after "$task", "The filter one." is never read back as two, and only as one when that is proposed, when the model gives $how',
+    async ({ task, answers, proposesIt }) => {
       const { call } = await after(task);
       const heard = (await call.say('The filter one.', answers)).join(' ');
       expect(heard).not.toBe('');
       expect(heard).not.toMatch(/to add two\b/);
+      if (!proposesIt) expect(heard).not.toMatch(READS_AN_ADDITION);
+      else if (READS_AN_ADDITION.test(heard)) expect(heard).toMatch(additionQuestion('filter', 1));
       expect(call.done().sent).toBe(0);
     },
   );

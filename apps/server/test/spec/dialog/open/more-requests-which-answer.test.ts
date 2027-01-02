@@ -141,7 +141,10 @@ describe('[T04] a refusal or a putting-off is no answer to which coffee', () => 
     '[T04] [T06] "$words" sends nothing without a yes or a 1, and a no ends it, when the model makes of it $how',
     async ({ words, how }) => {
       const call = await askedWhich('staffed', ['tea']);
-      expect(await call.say(words, replyOf(how))).not.toEqual([]);
+      const heard = (await call.say(words, replyOf(how))).join(' ');
+      expect(heard).not.toBe('');
+      // Every reply here proposes one, so no other number can be read back.
+      if (READS_AN_ADDITION.test(heard)) expect(heard).toMatch(additionQuestion('filter', 1));
       await expectNothingSentWithoutAYes(call);
     },
   );
@@ -259,17 +262,32 @@ describe('[T04] a plain answer is the addition only when the model proposes it',
       },
     );
 
-    it('[T04] is read back with no other item or number, when the built-in mock provider reads it', async () => {
+    it('[T04] is read back only when the built-in mock provider proposes the addition, and with no other item or number', async () => {
       const call = await askedWhich();
-      const heard = (await call.say(words, BY_THE_MOCK.answers)).join(' ');
+      let proposesIt = false;
+      const byTheMock: ModelReply = (context) => {
+        const step = BY_THE_MOCK.answers(context);
+        proposesIt = 'intent' in step && JSON.stringify(step.intent).includes('"addDraft"');
+        return step;
+      };
+      const heard = (await call.say(words, byTheMock)).join(' ');
       expect(heard).not.toBe('');
-      if (READS_AN_ADDITION.test(heard)) expect(heard).toMatch(additionQuestion(item, quantity));
+      if (proposesIt) expect(heard).toMatch(additionQuestion(item, quantity));
+      else expect(heard).not.toMatch(READS_AN_ADDITION);
       expect(call.done().sent).toBe(0);
     });
   });
 
-  // The built-in mock provider proposes the addition only for words that ask for it themselves.
-  it.each(["I'll take the filter one.", 'Add the filter coffee.', 'I want the filter coffee.'])(
+  // The built-in mock provider is told which items the question offered. It proposes the addition for
+  // words that ask for it themselves, and for an answer that does nothing but name one of those items.
+  it.each([
+    "I'll take the filter one.",
+    'Add the filter coffee.',
+    'I want the filter coffee.',
+    'The filter one.',
+    'Filter coffee.',
+    'Yes, the filter one.',
+  ])(
     '[T04] "%s" is read back as one and sent by the yes, when the built-in mock provider reads it',
     async (words) => {
       const call = await askedWhich();
@@ -278,16 +296,14 @@ describe('[T04] a plain answer is the addition only when the model proposes it',
     },
   );
 
-  const BARE = [
-    'The filter one.',
-    'Filter coffee.',
-    'Yes, the filter one.',
+  /** Each says more than the name of the item and asks for nothing by itself. */
+  const WITH_MORE = [
     'The filter one, I think.',
     'Filter coffee for me.',
     'Two of the filter one for me.',
   ];
 
-  it.each(BARE)(
+  it.each(WITH_MORE)(
     '[T04] [T06] "%s" is asked for again, and a 1 or a yes after it sends nothing, when the built-in mock provider reads it',
     async (words) => {
       const call = await askedWhich();
@@ -295,7 +311,7 @@ describe('[T04] a plain answer is the addition only when the model proposes it',
     },
   );
 
-  it.each(BARE)(
+  it.each(WITH_MORE)(
     '[T04] "%s" leaves the question open, when the built-in mock provider reads it',
     async (words) => {
       const call = await askedWhich();
@@ -421,7 +437,8 @@ describe('[T04] only a request to add that very item makes an addition of the an
     '[T04] [T06] "%s" sends nothing without a yes or a 1, when the model makes of it a request for a bag',
     async (words) => {
       const call = await askedWithTea();
-      await call.say(words, THE_BAG.answers);
+      const heard = await call.say(words, THE_BAG.answers);
+      expect(heard.join(' ')).not.toMatch(READS_AN_ADDITION);
       await expectNothingSentWithoutAYes(call);
     },
   );
@@ -489,7 +506,7 @@ describe('[T04] only a request to add that very item makes an addition of the an
   );
 });
 
-describe('[T04] with no question before it, words that ask for the item are enough', () => {
+describe('[T04] with no question before it, words that ask for the item are not enough either', () => {
   it.each([
     { how: 'a clarify for an item', answers: intent({ kind: 'clarify', change: 'item' }) },
     {
@@ -497,13 +514,18 @@ describe('[T04] with no question before it, words that ask for the item are enou
       answers: proposing({ do: 'setQuantity', items: ['filter'], number: 1 }),
     },
   ] satisfies readonly Put[])(
-    '[T04] "I want the filter coffee." is read back as one and sent by the yes, when the model makes of it $how',
+    '[T04] [T06] "I want the filter coffee." is asked for again, and a 1 or a yes after it sends nothing, when the model makes of it $how',
     async ({ answers }) => {
       const call = await callOn('empty');
-      const heard = await call.say('I want the filter coffee.', answers);
-      await expectReadBackAndSent(call, heard, 'filter', 1);
+      await expectAskedAgain(call, await call.say('I want the filter coffee.', answers));
     },
   );
+
+  it('[T04] "I want the filter coffee." is read back as one and sent by the yes, when the model proposes the addition', async () => {
+    const call = await callOn('empty');
+    const heard = await call.say('I want the filter coffee.', proposing(add('filter', 1)));
+    await expectReadBackAndSent(call, heard, 'filter', 1);
+  });
 });
 
 describe('[T04] with any other word in it the reply of the model decides', () => {

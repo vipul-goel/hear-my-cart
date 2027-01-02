@@ -14,9 +14,9 @@ import { proposing, type ItemName, type Proposed } from './open-support.js';
 
 /*
  * An item that the store sells and that is not on the bill, asked for on the sample bill, where the
- * instant coffee is and the filter coffee is not (docs/TEST_PLAN.md, T04; docs/FEATURES.md, F04). The
- * application decides from the bill and the words that it is an addition, also when the reply of the
- * model lacks the item or has the form of a change of a line.
+ * instant coffee is and the filter coffee is not (docs/TEST_PLAN.md, T04; docs/FEATURES.md, F04). Only
+ * a reply of the model that holds that addition leads to its readback. When the reply lacks the item
+ * or has the form of a change of a line, the caller is asked to say it again.
  */
 
 const change = (to: Proposed['do'], item: ItemName, number: number): Proposed => ({
@@ -25,8 +25,8 @@ const change = (to: Proposed['do'], item: ItemName, number: number): Proposed =>
   number,
 });
 
-describe('[T04] an item of the store is added whatever form the reply has', () => {
-  it.each([
+describe('[T04] an item of the store is added only when the reply holds that addition', () => {
+  const ASKED_FOR = [
     {
       words: 'add a filter coffee',
       how: 'an addition without an item',
@@ -62,16 +62,22 @@ describe('[T04] an item of the store is added whatever form the reply has', () =
     how: string;
     proposed: Proposed;
     quantity: number;
-  }[])(
-    '[T04] "$words" is read back as an addition of $quantity and sent by the yes, when the reply is $how',
-    async ({ words, proposed, quantity }) => {
+  }[];
+
+  it.each(ASKED_FOR)(
+    '[T04] [T06] "$words" is asked for again, and a 1 or a yes after it sends nothing, when the reply is $how',
+    async ({ words, proposed }) => {
       const call = await callOn('sample');
-      await expectReadBackAndSent(
-        call,
-        await call.say(words, proposing(proposed)),
-        'filter',
-        quantity,
-      );
+      await expectAskedAgain(call, await call.say(words, proposing(proposed)));
+    },
+  );
+
+  it.each([...new Map(ASKED_FOR.map(({ words, quantity }) => [words, quantity]))])(
+    '[T04] "%s" is read back as an addition of %i and sent by the yes, when the reply is that addition',
+    async (words, quantity) => {
+      const call = await callOn('sample');
+      const heard = await call.say(words, proposing(add('filter', quantity)));
+      await expectReadBackAndSent(call, heard, 'filter', quantity);
     },
   );
 

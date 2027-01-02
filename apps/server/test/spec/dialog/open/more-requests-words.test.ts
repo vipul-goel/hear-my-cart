@@ -75,6 +75,26 @@ describe('[T04] words for more than one that give no number', () => {
     },
   );
 
+  it.each(['lots of', 'a bunch of', 'a handful of'])(
+    '[T04] "%s" gives no number either: the caller is asked to say it again, whatever the model gives',
+    async (amount) => {
+      for (const { how, answers } of REPLIES) {
+        const call = await callOn('sample');
+        const heard = await call.say(`Add ${amount} filter coffees.`, answers);
+        expect(heard, how).toEqual(["Sorry, I didn't catch that. Please say it again."]);
+        expectNothingDrafted(call);
+        await call.press('1');
+        expectNothingDrafted(call);
+      }
+    },
+  );
+
+  it('[T04] "Add a filter coffee, many thanks." is read back as one and sent by the yes, when the model proposes it', async () => {
+    const call = await callOn('sample');
+    const heard = await call.say('Add a filter coffee, many thanks.', proposing(add('filter', 1)));
+    await expectReadBackAndSent(call, heard, 'filter', 1);
+  });
+
   it.each([0, 1])(
     '[T04] "Add some filter coffee." stays one, when the model reports the number %i',
     async (number) => {
