@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { MAX_QUANTITY, QuantitySchema } from './ids.js';
+import {
+  AddQuantitySchema,
+  LINE_TOPICS,
+  RequestTopicSchema,
+  type RequestTopic,
+} from './records.js';
 
 /*
  * The only shape a language-model reply may take. The model interprets and proposes; it never
@@ -167,12 +173,43 @@ export const ReviewDraftIntentSchema = z.strictObject({
   subject: ReviewSubjectSchema,
 });
 
+/**
+ * The shopper asks for an item to be added: `quantity` more units of it, 1 when the words say none.
+ * `ref` may be an item of the store or a line of the bill. The application decides which of the two
+ * it is, and so whether the request is an addition or a change of the line.
+ */
+export const AddDraftIntentSchema = z.strictObject({
+  kind: z.literal('addDraft'),
+  ref: IntentRefSchema,
+  quantity: AddQuantitySchema,
+});
+export type AddDraftIntent = z.infer<typeof AddDraftIntentSchema>;
+
+const canNameItem = (topic: RequestTopic): boolean =>
+  (LINE_TOPICS as readonly RequestTopic[]).includes(topic);
+
+/**
+ * The shopper asks for the cashier's help with one topic of the closed list. `ref` is the item of the
+ * two topics that can be about one.
+ */
+export const TopicDraftIntentSchema = z
+  .strictObject({
+    kind: z.literal('topicDraft'),
+    topic: RequestTopicSchema,
+    ref: IntentRefSchema.optional(),
+  })
+  .refine(({ topic, ref }) => ref === undefined || canNameItem(topic), {
+    message: 'this topic names no item',
+  });
+export type TopicDraftIntent = z.infer<typeof TopicDraftIntentSchema>;
+
 export const HelpIntentSchema = z.strictObject({ kind: z.literal('help') });
 export const RepeatIntentSchema = z.strictObject({ kind: z.literal('repeat') });
 export const StopWatchIntentSchema = z.strictObject({ kind: z.literal('stopWatch') });
 /**
  * The caller is done with the call, or has nothing more to ask. It never means payment: a caller who
- * wants to pay, also one who says in the same sentence that they are done, is `unsupported`.
+ * wants to pay, also one who says in the same sentence that they are done, asks for the cashier's
+ * help with paying, which is a `topicDraft`.
  */
 export const FinishIntentSchema = z.strictObject({ kind: z.literal('finish') });
 
@@ -198,6 +235,13 @@ export const ClarifyIntentSchema = z
     message: 'only a request that lacks its count names an item',
   });
 export type ClarifyIntent = z.infer<typeof ClarifyIntentSchema>;
+
+/**
+ * The words make no sense, or are no words at all. The call asks the caller to say it again. It is
+ * never a request and never a question.
+ */
+export const NonsenseIntentSchema = z.strictObject({ kind: z.literal('nonsense') });
+
 export const UnsupportedIntentSchema = z.strictObject({ kind: z.literal('unsupported') });
 
 /** Whether the number belongs to the ask: a quantity, a change, or 0 where none is used. */
@@ -248,6 +292,8 @@ export const IntentRequestSchema = z.discriminatedUnion('kind', [
   RelativeQuantityDraftIntentSchema,
   RemoveDraftIntentSchema,
   ReviewDraftIntentSchema,
+  AddDraftIntentSchema,
+  TopicDraftIntentSchema,
   ClarifyIntentSchema.refine(({ change }) => change !== undefined, {
     message: 'a request says what it lacks',
   }),
@@ -275,11 +321,14 @@ export const IntentSchema = z.discriminatedUnion('kind', [
   RelativeQuantityDraftIntentSchema,
   RemoveDraftIntentSchema,
   ReviewDraftIntentSchema,
+  AddDraftIntentSchema,
+  TopicDraftIntentSchema,
   HelpIntentSchema,
   RepeatIntentSchema,
   StopWatchIntentSchema,
   FinishIntentSchema,
   ClarifyIntentSchema,
+  NonsenseIntentSchema,
   UnsupportedIntentSchema,
   QuestionsIntentSchema,
   SeveralIntentSchema,
@@ -296,11 +345,14 @@ export const INTENT_KINDS = [
   'relativeQuantityDraft',
   'removeDraft',
   'reviewDraft',
+  'addDraft',
+  'topicDraft',
   'help',
   'repeat',
   'stopWatch',
   'finish',
   'clarify',
+  'nonsense',
   'unsupported',
   'questions',
   'several',

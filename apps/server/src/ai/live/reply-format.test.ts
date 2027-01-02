@@ -1,4 +1,4 @@
-import { OPEN_ASKS, QUESTION_SCOPES } from '@hear-my-cart/contracts';
+import { OPEN_ASKS, QUESTION_SCOPES, REQUEST_TOPICS } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { MAX_CANDIDATES, MAX_STORE_ITEMS, candidateRef, storeRef } from '../context/index.js';
@@ -7,6 +7,7 @@ import {
   REPLY_FORMAT,
   REPLY_REQUESTS,
   REPLY_SETTINGS,
+  REPLY_TOPICS,
   intentOfReply,
 } from './index.js';
 
@@ -298,13 +299,25 @@ describe('the reply format that is sent', () => {
     const entries = (list: unknown): string[] =>
       Object.keys((list as { items: { properties: Json } }).items.properties);
     expect(entries(shapes[0]?.['questions'])).toEqual(['ask', 'of', 'items', 'number']);
-    expect(entries(shapes[0]?.['requests'])).toEqual(['do', 'items', 'number']);
+    expect(entries(shapes[0]?.['requests'])).toEqual(['do', 'topic', 'items', 'number']);
   });
 
   it('[F04] has no closed list with two words that differ only in their capitals', () => {
-    for (const words of [OPEN_ASKS, QUESTION_SCOPES, REPLY_REQUESTS, REPLY_SETTINGS]) {
+    for (const words of [
+      OPEN_ASKS,
+      QUESTION_SCOPES,
+      REPLY_REQUESTS,
+      REPLY_SETTINGS,
+      REPLY_TOPICS,
+    ]) {
       expect(new Set(words.map((word) => word.toLowerCase())).size).toBe(words.length);
     }
+  });
+
+  it('[F04] sends the topics as one closed list, with a word for a request that has none', () => {
+    const sentForm = JSON.stringify(REPLY_FORMAT.schema);
+    expect(sentForm).toContain(JSON.stringify([...REQUEST_TOPICS, 'none']));
+    expect(REPLY_TOPICS).toHaveLength(10);
   });
 });
 
@@ -343,7 +356,9 @@ describe('the room a reply has', () => {
   );
   const REQUEST = longest(
     REPLY_REQUESTS.flatMap((action) =>
-      NUMBERS.map((number) => ({ do: action, items: REFS, number })),
+      REPLY_TOPICS.flatMap((topic) =>
+        NUMBERS.map((number) => ({ do: action, topic, items: REFS, number })),
+      ),
     ),
     (request) => reply([], [request]),
   );

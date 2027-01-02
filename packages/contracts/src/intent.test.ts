@@ -15,6 +15,7 @@ import {
   READING_LEVELS,
   type OpenAsk,
 } from './intent.js';
+import { REQUEST_TOPICS } from './records.js';
 
 const accepts = (value: unknown) => IntentSchema.safeParse(value).success;
 
@@ -27,11 +28,14 @@ const VALID: Record<string, Record<string, unknown>> = {
   relativeQuantityDraft: { kind: 'relativeQuantityDraft', ref: 'r1', delta: -1 },
   removeDraft: { kind: 'removeDraft', ref: 'r2' },
   reviewDraft: { kind: 'reviewDraft', ref: 'r3', subject: 'discount' },
+  addDraft: { kind: 'addDraft', ref: 's1', quantity: 2 },
+  topicDraft: { kind: 'topicDraft', topic: 'itemReplacement', ref: 'r1' },
   help: { kind: 'help' },
   repeat: { kind: 'repeat' },
   stopWatch: { kind: 'stopWatch' },
   finish: { kind: 'finish' },
   clarify: { kind: 'clarify' },
+  nonsense: { kind: 'nonsense' },
   unsupported: { kind: 'unsupported' },
   questions: {
     kind: 'questions',
@@ -54,11 +58,14 @@ const REQUIRED: Record<string, string[]> = {
   relativeQuantityDraft: ['ref', 'delta'],
   removeDraft: ['ref'],
   reviewDraft: ['ref', 'subject'],
+  addDraft: ['ref', 'quantity'],
+  topicDraft: ['topic'],
   help: [],
   repeat: [],
   stopWatch: [],
   finish: [],
   clarify: [],
+  nonsense: [],
   unsupported: [],
   questions: ['questions'],
   several: ['questions', 'requests'],
@@ -170,6 +177,41 @@ describe('intent schema', () => {
   it('[T12] a review names price or discount only', () => {
     expect(accepts({ kind: 'reviewDraft', ref: 'r1', subject: 'price' })).toBe(true);
     expect(accepts({ kind: 'reviewDraft', ref: 'r1', subject: 'quantity' })).toBe(false);
+  });
+
+  it('[T12] words that make no sense are a kind of their own, which carries nothing', () => {
+    expect(accepts({ kind: 'nonsense' })).toBe(true);
+    for (const more of [{ change: 'item' }, { ref: 'r1' }, { topic: 'bag' }, { text: 'x' }]) {
+      expect(accepts({ kind: 'nonsense', ...more })).toBe(false);
+    }
+  });
+
+  it('[T12] an addition is of a whole number of units from 1 to 99', () => {
+    const addition = (quantity: unknown) => accepts({ kind: 'addDraft', ref: 's1', quantity });
+    for (const quantity of [1, 2, 99]) expect(addition(quantity)).toBe(true);
+    for (const quantity of [0, -1, 100, 1.5, '1', null, Number.NaN]) {
+      expect(addition(quantity)).toBe(false);
+    }
+    expect(accepts({ kind: 'addDraft', ref: 'r1', quantity: 1 })).toBe(true);
+    expect(accepts({ kind: 'addDraft', ref: '', quantity: 1 })).toBe(false);
+    expect(accepts({ kind: 'addDraft', ref: 's1', quantity: 1, topic: 'bag' })).toBe(false);
+  });
+
+  it('[T12] a call for the cashier has one topic of the closed list', () => {
+    for (const topic of REQUEST_TOPICS) expect(accepts({ kind: 'topicDraft', topic })).toBe(true);
+    for (const topic of ['refund', 'Bag', 'none', '', null, ['bag']]) {
+      expect(accepts({ kind: 'topicDraft', topic })).toBe(false);
+    }
+  });
+
+  it('[T12] only a question about an item and a different one of an item may name it', () => {
+    const naming = REQUEST_TOPICS.filter((topic) =>
+      accepts({ kind: 'topicDraft', topic, ref: 'r1' }),
+    );
+    expect(naming).toEqual(['itemQuestion', 'itemReplacement']);
+    expect(accepts({ kind: 'topicDraft', topic: 'itemQuestion', ref: '' })).toBe(false);
+    expect(accepts({ kind: 'topicDraft', topic: 'itemQuestion', ref: null })).toBe(false);
+    expect(accepts({ kind: 'topicDraft', topic: 'itemQuestion', quantity: 1 })).toBe(false);
   });
 
   it('[T12] a reference is a short non-empty string', () => {
@@ -318,6 +360,9 @@ describe('requests that cannot be read back alone', () => {
       { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 1 },
       { kind: 'relativeQuantityDraft', ref: 'r1', delta: -1 },
       { kind: 'reviewDraft', ref: 'r3', subject: 'price' },
+      { kind: 'addDraft', ref: 's1', quantity: 1 },
+      { kind: 'topicDraft', topic: 'bag' },
+      { kind: 'topicDraft', topic: 'itemQuestion', ref: 'r2' },
       { kind: 'clarify', change: 'item' },
       { kind: 'clarify', change: 'count', ref: 'r1' },
     ];
@@ -328,9 +373,12 @@ describe('requests that cannot be read back alone', () => {
       { kind: 'watch', ref: 'r1' },
       { kind: 'query', field: 'total' },
       { kind: 'finish' },
+      { kind: 'nonsense' },
       { ...remove, note: 'send it now' },
       { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 100 },
       { kind: 'relativeQuantityDraft', ref: 'r1', delta: 0 },
+      { kind: 'addDraft', ref: 's1', quantity: 0 },
+      { kind: 'topicDraft', topic: 'bag', ref: 'r1' },
     ];
     for (const request of refused) expect(several([question()], [request])).toBe(false);
   });

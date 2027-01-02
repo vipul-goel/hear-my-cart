@@ -18,11 +18,13 @@ export { refusedRequest } from './refused-request.js';
 export type { RefusedRequest } from './refused-request.js';
 export {
   IntentReplySchema,
+  NO_TOPIC,
   PLAIN_REPLIES,
   READING_REPLIES,
   REPLY_KINDS,
   REPLY_REQUESTS,
   REPLY_SETTINGS,
+  REPLY_TOPICS,
   intentOfReply,
 } from './reply.js';
 export type { IntentReply, ReplyQuestion, ReplyRequest } from './reply.js';

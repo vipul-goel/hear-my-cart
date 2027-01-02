@@ -1,10 +1,14 @@
 import {
+  AddQuantitySchema,
   BILL_ASKS,
   IntentSchema,
+  LINE_TOPICS,
+  MIN_ADD_QUANTITY,
   OPEN_ASKS,
   OpenQuestionSchema,
   QUESTION_SCOPES,
   QuantitySchema,
+  REQUEST_TOPICS,
   RelativeDeltaSchema,
   type Intent,
   type IntentRef,
@@ -13,6 +17,7 @@ import {
   type OpenQuestion,
   type QueryField,
   type ReadingLevel,
+  type RequestTopic,
 } from '@hear-my-cart/contracts';
 import { z } from 'zod';
 
@@ -25,8 +30,9 @@ import { isStoreRef } from '../context/index.js';
  * choice between shapes, every property required, no property that may be null, closed lists of
  * words, and no limit on a number or a list. What the form cannot say, `intentOfReply` settles. An
  * extra that changes nothing of what is asked is left out: a number that the question does not use, an
- * item listed twice, a scope beside listed items. A reply that contradicts itself is not used: a
- * number out of range in a question, an item with the total of the bill.
+ * item listed twice, a scope beside listed items, a topic beside a request that takes none. A reply
+ * that contradicts itself is not used: a number out of range in a question, an item with the total of
+ * the bill, a call for the cashier that does not say what about.
  *
  * The form is not the intent. The intent is what the application accepts from any provider; the
  * form is what one provider is asked for, and can change without the intent changing.
@@ -39,7 +45,15 @@ export const REPLY_REQUESTS = [
   'remove',
   'checkPrice',
   'checkDiscount',
+  'add',
+  'callCashier',
 ] as const;
+
+/** What stands at `topic` in a request that is no call for the cashier, since none is left out. */
+export const NO_TOPIC = 'none';
+
+/** What a call for the cashier is about, and the word for a request that has no topic. */
+export const REPLY_TOPICS = [...REQUEST_TOPICS, NO_TOPIC] as const;
 
 /** The alerts a caller can turn on and off. */
 export const REPLY_SETTINGS = ['repeats', 'discounts'] as const;
@@ -51,6 +65,7 @@ export const PLAIN_REPLIES = [
   'stopWatch',
   'finish',
   'clarify',
+  'nonsense',
   'unsupported',
 ] as const;
 
@@ -96,6 +111,7 @@ export const IntentReplySchema = z.strictObject({
       requests: z.array(
         z.strictObject({
           do: z.enum(REPLY_REQUESTS),
+          topic: z.enum(REPLY_TOPICS),
           items: items(),
           number: z.number().int(),
         }),
@@ -118,6 +134,7 @@ const WORDS_AT: ReadonlyMap<string, readonly string[]> = new Map<string, readonl
   ['ask', OPEN_ASKS],
   ['of', QUESTION_SCOPES],
   ['do', REPLY_REQUESTS],
+  ['topic', REPLY_TOPICS],
   ['turnOn', REPLY_SETTINGS],
   ['turnOff', REPLY_SETTINGS],
 ]);
@@ -204,12 +221,31 @@ function alone(question: OpenQuestion): Intent {
   return lacksItem ? { kind: 'clarify' } : { kind: 'questions', questions: [question] };
 }
 
+const canNameItem = (topic: RequestTopic): boolean =>
+  (LINE_TOPICS as readonly RequestTopic[]).includes(topic);
+
+/**
+ * A call for the cashier. Its item is the one listed, where the topic can have one. With none or
+ * several it goes without an item, since a topic can be sent alone. A number given with it is left
+ * out.
+ */
+function topicOf({ topic, items: listed }: ReplyRequest): IntentRequest {
+  if (topic === NO_TOPIC) throw new UnusableReply();
+  const [ref, another] = distinct(listed);
+  return ref === undefined || another !== undefined || !canNameItem(topic)
+    ? { kind: 'topicDraft', topic }
+    : { kind: 'topicDraft', topic, ref };
+}
+
 /**
  * One request of the form: its draft, or what it still lacks. A check says nothing of a number, so
  * one given with it is left out. A removal with a number takes that many away, whatever its sign: the
- * whole line never goes because of it.
+ * whole line never goes because of it. An addition without a number is of one unit. Its item may be
+ * one of the store or of the bill: the application decides which, and what that makes of it.
  */
-function requestOf({ do: action, items: listed, number }: ReplyRequest): IntentRequest {
+function requestOf(wanted: ReplyRequest): IntentRequest {
+  const { do: action, items: listed, number } = wanted;
+  if (action === 'callCashier') return topicOf(wanted);
   const [ref, another] = distinct(listed);
   if (ref === undefined || another !== undefined) return { kind: 'clarify', change: 'item' };
   const changeBy = (delta: number): IntentRequest =>
@@ -229,6 +265,12 @@ function requestOf({ do: action, items: listed, number }: ReplyRequest): IntentR
       return { kind: 'reviewDraft', ref, subject: 'price' };
     case 'checkDiscount':
       return { kind: 'reviewDraft', ref, subject: 'discount' };
+    case 'add': {
+      const quantity = number === 0 ? MIN_ADD_QUANTITY : number;
+      return AddQuantitySchema.safeParse(quantity).success
+        ? { kind: 'addDraft', ref, quantity }
+        : { kind: 'clarify', change: 'range', ref };
+    }
   }
 }
 

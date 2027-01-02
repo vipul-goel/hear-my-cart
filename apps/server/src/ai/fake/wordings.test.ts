@@ -74,6 +74,10 @@ function told(intent: Intent): string {
         return `remove${letter(one.ref)}`;
       case 'reviewDraft':
         return `check${letter(one.ref)} ${one.subject}`;
+      case 'addDraft':
+        return `add${letter(one.ref)} ${String(one.quantity)}`;
+      case 'topicDraft':
+        return `${one.topic}${letter(one.ref)}`;
       case 'clarify':
         return `lacks ${one.change ?? 'something'}${letter(one.ref)}`;
     }
@@ -89,6 +93,8 @@ function told(intent: Intent): string {
     case 'relativeQuantityDraft':
     case 'removeDraft':
     case 'reviewDraft':
+    case 'addDraft':
+    case 'topicDraft':
       return request(intent);
     case 'clarify':
       return intent.change === undefined ? 'clarify' : request(intent);
@@ -620,8 +626,37 @@ describe('the built-in rules: requests in everyday wordings', () => {
     ['lacks range A', ['Make the A 150.', 'I want 120 A.']],
     ['lacks item', ['Remove it.', 'Can you take that off?', 'Make it two.']],
     ['remove S', ['Remove the S.']],
+    [
+      'add S 1',
+      [
+        'Add a S.',
+        'Add the S, please.',
+        'Could you add some S?',
+        'Another S, please.',
+        'I would like a S.',
+        'Can I get a S?',
+        'Ask the cashier to add a S.',
+      ],
+    ],
+    ['add S 3', ['Add three S.', 'I want three S.', 'Three more S, please.']],
+    ['lacks range S', ['Add 150 S.']],
+    ['itemReplacement A', ['The A is damaged.', 'Can you replace the A?', 'I want a different A.']],
+    ['itemQuestion A', ['I have a question about the A.', 'Tell the cashier about the A.']],
+    [
+      'payment',
+      ['I want to pay now.', 'Can I pay in cash?', 'Do you take cards?', 'Where do I pay?'],
+    ],
+    ['packingHelp', ['Can someone carry the A for me?', 'I need help with packing.']],
   ])('[F04] %s', (expected, wordings) => {
     expect(wrong(expected, wordings)).toEqual([]);
+  });
+
+  it('[F04] an addition and a topic stand beside other tasks, in the order said', () => {
+    expect(wrong('add S 1, bag', ['Add a S, and I need a bag.'])).toEqual([]);
+    expect(wrong('total all, payment', ['What is my total, and can I pay by card?'])).toEqual([]);
+    expect(wrong('remove A, itemReplacement C', ['Remove the A. The C is torn.'])).toEqual([]);
+    // One call for the same topic is enough.
+    expect(wrong('itemReplacement C', ['The C is torn. Can I get a different one?'])).toEqual([]);
   });
 
   it('[F04] a question, a report, a negation and what would be never make a request', () => {
@@ -695,7 +730,6 @@ describe('the built-in rules: requests in everyday wordings', () => {
           [
             'What is the weather like today?',
             'Tell me a joke.',
-            'I want to pay now.',
             'Nice store.',
             'The A is lovely, I need one minute.',
           ],

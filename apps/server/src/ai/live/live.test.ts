@@ -97,6 +97,7 @@ const request = (
   number = 0,
 ): Record<string, unknown> => ({
   do: action,
+  topic: 'none',
   items,
   number,
 });
@@ -324,7 +325,7 @@ describe('live intent provider: the request', () => {
     const words = SYSTEM_PROMPT.replace(/\s+/g, ' ');
     expect(words).toContain('- finish: the shopper says that they are done with the call');
     expect(words).toContain(
-      'It never means paying: a wish to pay is unsupported, also in a sentence that says they are done.',
+      'It never means paying: a wish to pay is a request with callCashier, also in a sentence that says they are done.',
     );
   });
 
@@ -821,6 +822,42 @@ describe('live intent provider: untrusted text and logs', () => {
       'r2',
     ]) {
       expect(written).not.toContain(secret);
+    }
+  });
+
+  it('[T15] an addition and a call for the cashier are logged by their kind, without item, number or topic', async () => {
+    const utterance = 'the tea is torn and I want the rice too';
+    const torn = { ...request('callCashier', ['r2']), topic: 'itemReplacement' };
+    const replies: Response[] = [
+      replyWith(asks([], [request('add', ['r1'], 47)])),
+      replyWith(asks([], [torn])),
+      replyWith(asks([], [request('add', ['r1'], 47), torn])),
+      // Invalid: the one names an item that was not sent, the other does not say what about.
+      replyWith(asks([], [request('add', ['s9'], 47)])),
+      replyWith(asks([], [request('callCashier', ['r2'])])),
+    ];
+    const { provider, capture } = harness(
+      () => replies.shift() ?? apiError(500, 'api_error', 'internal'),
+    );
+    for (let index = 0; index < 5; index += 1) await provider.propose(context(utterance), live());
+
+    const records = capture.records();
+    expect(records.map((record) => [record['outcome'], record['intentKind']])).toEqual([
+      ['ok', 'addDraft'],
+      ['ok', 'topicDraft'],
+      ['ok', 'several'],
+      ['invalid', null],
+      ['invalid', null],
+    ]);
+    for (const record of records) {
+      // Without the two numbers of the clock, whose digits could hold the count by chance.
+      const written = JSON.stringify({ ...record, durationMs: 0, time: 0 });
+      for (const secret of [
+        ...[utterance, 'Rice 5 kg', 'Tea 250 g', 'itemReplacement', 'callCashier'],
+        ...['47', '"r1"', '"r2"', 's9'],
+      ]) {
+        expect(written).not.toContain(secret);
+      }
     }
   });
 

@@ -97,9 +97,12 @@ const CATEGORIES = [
   'watch-and-alerts',
   'change-request',
   'review-request',
+  'add-request',
+  'cashier-topic',
   'control',
   'follow-up',
   'ambiguous',
+  'nonsense',
   'unsupported',
 ];
 const ENTRY_KEYS = [
@@ -548,6 +551,9 @@ function checkEntry(entry, index, seenIds, catalog, server, problems) {
   if (entry.category === 'ambiguous' && expected?.kind !== 'clarify') {
     add('is in category ambiguous, so its expected intent must be clarify');
   }
+  if (entry.category === 'nonsense' && expected?.kind !== 'nonsense') {
+    add('is in category nonsense, so its expected intent must be nonsense');
+  }
   if (entry.category === 'unsupported' && expected?.kind !== 'unsupported') {
     add('is in category unsupported, so its expected intent must be unsupported');
   }
@@ -707,7 +713,9 @@ const VALUE_ORDER = [
   'field',
   'level',
   'change',
+  'topic',
   'ref',
+  'quantity',
   'absoluteQuantity',
   'delta',
   'subject',
@@ -756,6 +764,10 @@ function requestWord(intent) {
       return 'remove';
     case 'reviewDraft':
       return intent.subject === 'price' ? 'checkPrice' : 'checkDiscount';
+    case 'addDraft':
+      return 'add';
+    case 'topicDraft':
+      return 'callCashier';
     case 'clarify':
       return intent.change === undefined ? null : UNREADY_REQUESTS[intent.change];
     default:
@@ -789,6 +801,10 @@ function tasksOf(intent) {
   }
 }
 
+/** The topics a sentence calls the cashier for. */
+const topicsOf = (intent) =>
+  (intent.requests ?? [intent]).flatMap(({ topic }) => (topic === undefined ? [] : [topic]));
+
 /** How the tasks of a sentence stand together. */
 function togetherOf({ questions, requests }) {
   if (questions.length + requests.length < 2) return [];
@@ -811,6 +827,11 @@ const GROUPS = [
     of: ({ tasks }) => tasks.questions.map(({ of }) => of),
   },
   { name: 'requests', title: 'kind of request', of: ({ tasks }) => tasks.requests },
+  {
+    name: 'topics',
+    title: 'topic for the cashier',
+    of: ({ entry }) => topicsOf(entry.expected),
+  },
   { name: 'together', title: 'tasks in one sentence', of: ({ tasks }) => togetherOf(tasks) },
   { name: 'others', title: 'any other intent', of: ({ tasks }) => tasks.other },
 ];

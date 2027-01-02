@@ -1,6 +1,7 @@
 import type { IntentRef } from '@hear-my-cart/contracts';
 
-import type { ReplyRequest } from '../live/reply.js';
+import { isStoreRef } from '../context/index.js';
+import { NO_TOPIC, type ReplyRequest } from '../live/reply.js';
 import {
   isNegated,
   isQuestion,
@@ -107,7 +108,11 @@ function targetsOf(clause: Clause, names: boolean): readonly Target[] {
 const each = (
   { targets }: Wanted,
   make: (target: Target) => Pick<ReplyRequest, 'do' | 'number'>,
-): ReplyRequest[] => targets.map((target) => ({ ...make(target), items: [...target.refs] }));
+): ReplyRequest[] =>
+  targets.map((target) => ({ ...make(target), topic: NO_TOPIC, items: [...target.refs] }));
+
+/** Whether a target can only be added: the store sells it, and the bill does not have it. */
+const isOfStore = ({ refs }: Target): boolean => refs.length > 0 && refs.every(isStoreRef);
 
 /** What one kind of request reads: its requests, or undefined when its words are not there. */
 type Reader = (wanted: Wanted) => readonly ReplyRequest[] | undefined;
@@ -223,7 +228,10 @@ const MORE_OR_LESS =
   /\b(?:more|extra|additional|less|fewer|another)\b|^(?:add|increase|raise|reduce|decrease|lower|cut) /;
 const SAYS_PRICE = /\b(?:price|prices|cost|costs|how much)\b/;
 
-/** More or fewer of an item: by the count said, or by one that is still to be asked. */
+/**
+ * More or fewer of an item: by the count said, or by one that is still to be asked. More of an item
+ * that is not on the bill is an addition, which needs no count.
+ */
 const movedBy: Reader = (wanted) => {
   const { plain, rest, aboutItem, count } = wanted;
   if (!MORE_OR_LESS.test(rest) || /\bno (?:more|less|fewer)\b/.test(plain)) return undefined;
@@ -235,6 +243,8 @@ const movedBy: Reader = (wanted) => {
   const said = count ?? (/\banother\b/.test(plain) ? 1 : 0);
   return each(wanted, (target) => {
     const step = target.count ?? said;
+    const saidNone = (target.count ?? count) === 0;
+    if (isOfStore(target) && !LESS.test(plain) && !saidNone) return { do: 'add', number: step };
     return { do: 'changeQuantity', number: step > 0 && LESS.test(plain) ? -step : step };
   });
 };
@@ -245,19 +255,46 @@ const WANTS =
 const HAS = /^have\b/;
 const QUANTITY_NOUN = /\b(?:change|set|update|correct|fix)\b.*\b(?:quantity|number|amount|count)\b/;
 
-/** The quantity an item should have. */
+/** The quantity an item should have. Some of an item that is not on the bill is an addition. */
 const setTo: Reader = (wanted) => {
   const { plain, rest, leads, aboutItem, count } = wanted;
   const has = HAS.test(rest) && (leads.has('mine') || leads.has('wish'));
-  if (count !== undefined && (SETS.test(plain) || (aboutItem && (WANTS.test(plain) || has)))) {
-    return each(wanted, (target) => ({ do: 'setQuantity', number: target.count ?? count }));
+  const sets = SETS.test(plain);
+  if (count !== undefined && (sets || (aboutItem && (WANTS.test(plain) || has)))) {
+    return each(wanted, (target) => {
+      const number = target.count ?? count;
+      return { do: !sets && number > 0 && isOfStore(target) ? 'add' : 'setQuantity', number };
+    });
   }
   return QUANTITY_NOUN.test(plain)
     ? each(wanted, () => ({ do: 'changeQuantity', number: 0 }))
     : undefined;
 };
 
-const READERS = [checkAsked, priceWanted, offerWanted, movedTo, takenAway, movedBy, setTo];
+const WANTED_ALONE = new RegExp(
+  `^(?:(?:get|have|buy|take|order|give|bring) )?(?:me )?(?:some |also )?${ITEMS}(?: too| also| as well)?$`,
+);
+const GIVE_ME = /^(?:get|give|bring) me\b/;
+
+/** "I want a filter coffee", of an item that the bill does not have. */
+const storeItemWanted: Reader = (wanted) => {
+  const { rest, leads, targets } = wanted;
+  const wants = leads.has('want') || leads.has('mine') || GIVE_ME.test(rest);
+  return wants && WANTED_ALONE.test(rest) && targets.every(isOfStore)
+    ? each(wanted, () => ({ do: 'add', number: 0 }))
+    : undefined;
+};
+
+const READERS = [
+  checkAsked,
+  priceWanted,
+  offerWanted,
+  movedTo,
+  takenAway,
+  movedBy,
+  setTo,
+  storeItemWanted,
+];
 
 const MORE = new RegExp(`\\b${CHANGE_WORD}\\b`);
 /** What a caller wants to be told, or to know, is no change. */

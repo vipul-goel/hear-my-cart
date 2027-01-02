@@ -52,6 +52,14 @@ const WISHING = `(?:can|could|would|will) ${PEOPLE}\\b`;
 const OPENS_QUESTION = new RegExp(`^${FILLERS}(?:${ASKING}|${TELLING}|${NOUN}|${WISHING})`);
 const OPENS_REQUEST = new RegExp(`^${FILLERS}(?:${ACTING}|(?:don't|do not|never|not)\\b)`);
 
+/** What is wrong with an item that the caller wants another one for. */
+export const DAMAGED =
+  '(?:torn|damaged|broken|ripped|crushed|squashed|leaking|leaks|cracked|dented|spoil(?:t|ed)|rotten|mould?y)';
+/** A part that only tells of damage: "the tea is torn". */
+const OPENS_DAMAGE = new RegExp(
+  `^${FILLERS}(?:(?:this|that|these|those) )?(?:#|it|this|that|they|these|those) (?:is |are |was |were |looks |has |have |came )?(?:\\S+ )?${DAMAGED}\\b`,
+);
+
 const QUESTION_OPENING = new RegExp(`^${FILLERS}${ASKING}`);
 const QUESTION_MARK = /\?\s*$/;
 
@@ -120,7 +128,7 @@ const JOINT =
 function begins(rest: Piece, before: Piece, joined: boolean): boolean {
   if (LEADS_IN.test(before.plain)) return false;
   if (OPENS_QUESTION.test(rest.plain)) return true;
-  if (!OPENS_REQUEST.test(rest.plain)) return false;
+  if (!OPENS_REQUEST.test(rest.plain) && !OPENS_DAMAGE.test(rest.plain)) return false;
   // "If I leave the tea and take the rice" and "don't take the tea off and add the rice" go on.
   const goesOn =
     isWouldBe(before) || isNegated(before) || isReport(before) || GOES_ON.test(before.plain);

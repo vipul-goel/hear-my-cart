@@ -56,7 +56,7 @@ export const LIVE_API_BASE_URL = 'https://api.anthropic.com';
  * that each list every item are a few hundred. The limit is at least twice the longest of them, and
  * leaves room for the short reasoning the model does at low effort, which counts toward it.
  */
-export const MAX_REPLY_TOKENS = 1536;
+export const MAX_REPLY_TOKENS = 1792;
 
 /** The reasoning effort of every request. */
 export const REQUEST_EFFORT = 'low';

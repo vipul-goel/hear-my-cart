@@ -140,7 +140,7 @@ describe('the comparison of models', () => {
       intent: {
         kind: 'asks',
         questions: [{ ask: 'linePrice', of: 'named', items: ['r1', 's1'], number: 0 }],
-        requests: [{ do: 'remove', items: ['r2'], number: 0 }],
+        requests: [{ do: 'remove', topic: 'none', items: ['r2'], number: 0 }],
       },
     };
     const file = await shortList('both-remove-tea-and-total', 'store-item-price');
@@ -156,6 +156,41 @@ describe('the comparison of models', () => {
     );
     expect(stdout).toContain('came     several: linePrice(COF-I COF-F) + removeDraft(RIC)');
     expect(stdout).toContain('Output tokens: at most 77 in one reply');
+  });
+
+  it('[F04] names an addition and a topic in the report, with the item, the number and the topic', async () => {
+    const wanted = (action: string, topic: string, items: readonly string[], number: number) => ({
+      do: action,
+      topic,
+      items,
+      number,
+    });
+    const form = {
+      intent: {
+        kind: 'asks',
+        questions: [],
+        requests: [
+          wanted('add', 'none', ['s1'], 3),
+          wanted('callCashier', 'itemReplacement', ['r1'], 0),
+          wanted('callCashier', 'bag', [], 0),
+        ],
+      },
+    };
+    const file = await shortList('add-filter-coffee-two', 'topic-replacement-torn-tea');
+    const { code, stdout } = await run([...PAID, '--utterances', file], {
+      key: KEY,
+      reply: replied(JSON.stringify(form)),
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain('expected addDraft(COF-F, 2)');
+    expect(stdout).toContain('expected topicDraft(itemReplacement, TEA)');
+    expect(stdout).toContain(
+      'came     several: addDraft(COF-F, 3) + topicDraft(itemReplacement, COF-I) + topicDraft(bag)',
+    );
+    expect(stdout).toMatch(
+      /Right by kind of request:\n {4}add: 0 of 1 .*\n {4}callCashier: 0 of 1 /,
+    );
+    expect(stdout).toMatch(/Right by topic for the cashier:\n {4}itemReplacement: 0 of 1 /);
   });
 
   it('[F02] takes an accepted alternative of the live path for a right answer', async () => {

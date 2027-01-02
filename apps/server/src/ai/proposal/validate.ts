@@ -13,8 +13,9 @@ import type { IntentContext } from '../types.js';
  * untrusted input. It becomes an intent only after, in this order:
  *
  *   1. a strict parse with the intent schema: an unknown property, a value of the wrong type, a
- *      quantity out of range, a zero change, a number or an item where a question takes none, or a
- *      request among several tasks that does not say what it lacks is `invalid`;
+ *      quantity out of range, a zero change, an addition of none, a number or an item where a
+ *      question or a topic takes none, or a request among several tasks that does not say what it
+ *      lacks is `invalid`;
  *   2. the field requirements of a query, which its schema does not state;
  *   3. membership: every reference, wherever the intent holds it, must be one of the references sent
  *      with the question, of an item on the bill or of one that the store sells.

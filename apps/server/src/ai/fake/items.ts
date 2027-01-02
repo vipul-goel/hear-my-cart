@@ -102,7 +102,8 @@ export interface Piece {
   readonly mentions: readonly Mention[];
 }
 
-const UNITS =
+/** What an item comes in, for the patterns of the rules. */
+export const UNITS =
   '(?:packets?|packs?|bags?|box|boxes|loaf|loaves|bottles?|tins?|jars?|cartons?|pieces?|units?)';
 const MEASURES = '(?:kg|g|ml|l|kilos?|kilograms?|grams?|lit(?:re|er)s?)';
 

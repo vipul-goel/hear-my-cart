@@ -147,9 +147,10 @@ export interface Asked {
   readonly number?: number;
 }
 
-/** One request of a reply. */
+/** One request of a reply. Only a call for the cashier has a topic. */
 export interface Proposed {
   readonly do: ReplyRequest['do'];
+  readonly topic?: ReplyRequest['topic'];
   readonly items: readonly ItemName[];
   readonly number?: number;
 }
@@ -181,6 +182,7 @@ export function reply(questions: readonly Asked[], requests: readonly Proposed[]
         })),
         requests: requests.map((request): ReplyRequest => ({
           do: request.do,
+          topic: request.topic ?? 'none',
           items: refs(request.items),
           number: request.number ?? 0,
         })),
@@ -314,6 +316,11 @@ export function effectOf(bill: Bill, proposed: Proposed): Effect {
       return { item, to: 'price' };
     case 'checkDiscount':
       return { item, to: 'discount' };
+    case 'add':
+      // No number said is one unit.
+      return { item, to: quantity(bill, item) + (number === 0 ? 1 : number) };
+    case 'callCashier':
+      throw new Error('A call for the cashier changes nothing on the bill.');
   }
 }
 

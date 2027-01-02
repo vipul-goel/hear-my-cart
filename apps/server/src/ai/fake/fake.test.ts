@@ -520,6 +520,11 @@ describe('fake intent provider: a caller who is done', () => {
     "I'm done, I want to pay.",
     'That is all, I want to pay now.',
     'I am finished, can I pay by card',
+  ])('[F04] "%s" is no finish, and calls the cashier about paying', async (utterance) => {
+    expect(await answerTo(utterance)).toEqual({ kind: 'topicDraft', topic: 'payment' });
+  });
+
+  it.each([
     'Are you finished scanning the rice?',
     'are you finished scanning the rice',
     'Are you done?',

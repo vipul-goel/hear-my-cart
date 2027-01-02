@@ -1,4 +1,4 @@
-import { OPEN_ASKS, QUESTION_SCOPES } from '@hear-my-cart/contracts';
+import { OPEN_ASKS, QUESTION_SCOPES, REQUEST_TOPICS } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import basket from '../../../../../fixtures/basket.json' with { type: 'json' };
@@ -9,6 +9,7 @@ import {
   REPLY_KINDS,
   REPLY_REQUESTS,
   REPLY_SETTINGS,
+  REPLY_TOPICS,
   SYSTEM_PROMPT,
   renderContext,
 } from './index.js';
@@ -30,6 +31,7 @@ describe('the system prompt', () => {
     ['question', [...OPEN_ASKS]],
     ['scope', [...QUESTION_SCOPES]],
     ['request', [...REPLY_REQUESTS]],
+    ['topic', [...REPLY_TOPICS]],
     ['alert', [...REPLY_SETTINGS]],
     ['plain reply', [...PLAIN_REPLIES]],
   ])('[F04] names every %s word of the form', (_name, words) => {
@@ -38,10 +40,17 @@ describe('the system prompt', () => {
     }
   });
 
+  it('[F04] gives every topic an explanation of its own', () => {
+    for (const topic of REQUEST_TOPICS) {
+      expect(SYSTEM_PROMPT, topic).toMatch(new RegExp(`^- ${topic}: \\S+ \\S+`, 'm'));
+    }
+  });
+
   it('[F04] names no word in the style of the form that the form does not have', () => {
     const known = new Set<string>([
       ...[...REPLY_KINDS, ...OPEN_ASKS, ...QUESTION_SCOPES, ...REPLY_REQUESTS, ...REPLY_SETTINGS],
       ...['turnOn', 'turnOff', 'storeItems', 'recentTurns', 'pendingQuestion'],
+      ...REPLY_TOPICS,
     ]);
     const camelCase = PROMPT.match(/\b[a-z]+(?:[A-Z][a-z]+)+\b/g) ?? [];
     expect(camelCase.length).toBeGreaterThan(20);
@@ -74,8 +83,45 @@ describe('the system prompt', () => {
     ['the bill comes before the store', 'Words that fit an item of candidates mean that one'],
     ['a pronoun is the item of the recent turns', '"It", "that one" and the like mean the item'],
     ['what no list can answer is noData', 'that none of these can answer'],
-    ['what is not about the bag', 'nothing to do with the bag or an item is unsupported'],
+    ['what no list can answer stays a question', 'It stays a question and is never callCashier.'],
+    [
+      'what is about the store and not the bag',
+      'A question about paying, the receipt or the store itself is not noData: it is a request with callCashier.',
+    ],
+    [
+      'what has nothing to do with the store',
+      'they have nothing to do with the store, the checkout or shopping',
+    ],
+    [
+      'words that leave something open',
+      'clarify: the words make sense, but they leave open what is asked or wanted.',
+    ],
+    ['words that make no sense', 'nonsense: the words make no sense together, or are no words.'],
     ['a count that was not said', 'Without a number said, number is 0.'],
+    ['an item of the store is added', 'add: an item of storeItems is wanted'],
+    [
+      'an item that no list has',
+      'Only a wish for it, or a question whether the store has it, is callCashier with itemNotInStore.',
+    ],
+    [
+      'whatever a person could help with is for the cashier',
+      'that a person at the checkout could help with, is callCashier and not unsupported',
+    ],
+    ['a topic belongs to a call for the cashier', 'topic is none unless do is callCashier.'],
+    [
+      'the two topics that can have an item',
+      'items holds the item of itemQuestion or itemReplacement when one is meant, and is empty for every other topic.',
+    ],
+    ['a bare number is a quantity', 'A bare number for an item is a quantity'],
+    ['a price is called one', 'about the price only with a word for money or for the price'],
+    [
+      'a yes is no request',
+      'Words that only confirm, approve or agree are never a request, whatever the last turn offered.',
+    ],
+    [
+      'a yes brings no earlier request back',
+      'Never give the request of an earlier turn again because of them: they are unsupported.',
+    ],
   ])('[F04] has a rule: %s', (_name, sentence) => {
     expect(PROMPT).toContain(sentence);
   });

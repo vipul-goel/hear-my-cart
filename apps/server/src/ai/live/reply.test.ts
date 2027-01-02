@@ -1,4 +1,12 @@
-import { INTENT_KINDS, IntentSchema, OPEN_ASKS, QUESTION_SCOPES } from '@hear-my-cart/contracts';
+import {
+  INTENT_KINDS,
+  IntentSchema,
+  LINE_TOPICS,
+  OPEN_ASKS,
+  QUESTION_SCOPES,
+  REQUEST_TOPICS,
+  type RequestTopic,
+} from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -6,6 +14,7 @@ import {
   READING_REPLIES,
   REPLY_REQUESTS,
   REPLY_SETTINGS,
+  REPLY_TOPICS,
   intentOfReply,
 } from './index.js';
 
@@ -22,6 +31,7 @@ interface Question {
 }
 interface Request {
   readonly do: string;
+  readonly topic: string;
   readonly items: readonly string[];
   readonly number: number;
 }
@@ -34,9 +44,18 @@ const question = (
 ): Question => ({ ask, of, items, number });
 const request = (action: string, items: readonly string[], number = 0): Request => ({
   do: action,
+  topic: 'none',
   items,
   number,
 });
+const call = (topic: string, items: readonly string[] = [], number = 0): Request => ({
+  do: 'callCashier',
+  topic,
+  items,
+  number,
+});
+/** The requests that are about one item: all but a call for the cashier. */
+const OF_AN_ITEM = REPLY_REQUESTS.filter((action) => action !== 'callCashier');
 const asks = (questions: readonly unknown[], requests: readonly unknown[] = []): unknown => ({
   intent: { kind: 'asks', questions, requests },
 });
@@ -223,12 +242,22 @@ describe('one request', () => {
     [request('checkPrice', ['r2'], 300), { kind: 'reviewDraft', ref: 'r2', subject: 'price' }],
     // The application refuses an item that is not on the bill.
     [request('remove', ['s1']), { kind: 'removeDraft', ref: 's1' }],
+    [request('add', ['s1'], 1), { kind: 'addDraft', ref: 's1', quantity: 1 }],
+    [request('add', ['s1'], 2), { kind: 'addDraft', ref: 's1', quantity: 2 }],
+    [request('add', ['s2'], 99), { kind: 'addDraft', ref: 's2', quantity: 99 }],
+    [request('add', ['s1', 's1'], 2), { kind: 'addDraft', ref: 's1', quantity: 2 }],
+    // No number said is one unit.
+    [request('add', ['s1']), { kind: 'addDraft', ref: 's1', quantity: 1 }],
+    // Whether the item is on the bill is for the application to find out.
+    [request('add', ['r1'], 2), { kind: 'addDraft', ref: 'r1', quantity: 2 }],
+    [request('add', ['r1']), { kind: 'addDraft', ref: 'r1', quantity: 1 }],
   ])('[F04] is the draft it stands for: %j', (asked, intent) => {
     expect(intentOfReply(asks([], [asked]))).toEqual(intent);
   });
 
   it('[F04] that lists no single item asks which one is meant, whatever it asks for', () => {
-    for (const action of REPLY_REQUESTS) {
+    expect(OF_AN_ITEM).toHaveLength(REPLY_REQUESTS.length - 1);
+    for (const action of OF_AN_ITEM) {
       for (const items of [[], ['r1', 'r2'], ['r1', 's1', 'r2']]) {
         for (const number of [0, 2, 150]) {
           expect(intentOfReply(asks([], [request(action, items, number)]))).toEqual({
@@ -248,12 +277,85 @@ describe('one request', () => {
     [request('setQuantity', ['r1'], -1), 'range'],
     [request('changeQuantity', ['r1'], 100), 'range'],
     [request('changeQuantity', ['r1'], -100), 'range'],
+    [request('add', ['r1'], 100), 'range'],
+    [request('add', ['r1'], -1), 'range'],
   ])(
     '[F04] with no count, or none that a line can hold, says what it lacks: %j',
     (asked, change) => {
       expect(intentOfReply(asks([], [asked]))).toEqual({ kind: 'clarify', change, ref: 'r1' });
     },
   );
+});
+
+describe('a call for the cashier', () => {
+  const draft = (asked: Request) => intentOfReply(asks([], [asked]));
+  const ofItem = (topic: RequestTopic) => (LINE_TOPICS as readonly RequestTopic[]).includes(topic);
+
+  it.each(REQUEST_TOPICS)('[F04] about "%s" is a draft of that topic', (topic) => {
+    expect(draft(call(topic))).toEqual({ kind: 'topicDraft', topic });
+  });
+
+  it.each(REQUEST_TOPICS)('[F04] about "%s" keeps one item only where it can have one', (topic) => {
+    for (const ref of ['r1', 's1']) {
+      const expected = ofItem(topic)
+        ? { kind: 'topicDraft', topic, ref }
+        : { kind: 'topicDraft', topic };
+      expect(draft(call(topic, [ref]))).toEqual(expected);
+      expect(draft(call(topic, [ref, ref]))).toEqual(expected);
+    }
+  });
+
+  it.each(REQUEST_TOPICS)('[F04] about "%s" goes without an item when several fit', (topic) => {
+    for (const refs of [
+      ['r1', 'r2'],
+      ['r1', 's1', 'r2'],
+    ]) {
+      expect(draft(call(topic, refs))).toEqual({ kind: 'topicDraft', topic });
+    }
+  });
+
+  it('[F04] leaves a number out, whatever it is', () => {
+    for (const number of [1, -1, 150]) {
+      expect(draft(call('bag', [], number))).toEqual({ kind: 'topicDraft', topic: 'bag' });
+    }
+  });
+
+  it('[T12] that does not say what about is invalid, also beside other tasks', () => {
+    for (const items of [[], ['r1'], ['r1', 'r2']]) {
+      expect(draft(call('none', items))).toBe('invalid');
+    }
+    expect(intentOfReply(asks([question('total', 'all')], [call('none')]))).toBe('invalid');
+    expect(intentOfReply(asks([], [request('remove', ['r1']), call('none')]))).toBe('invalid');
+  });
+
+  it('[F04] a topic beside any other request is left out', () => {
+    for (const action of OF_AN_ITEM) {
+      const plain = draft(request(action, ['r1'], 1));
+      expect(plain, action).not.toBe('invalid');
+      for (const topic of REQUEST_TOPICS) {
+        expect(draft({ ...request(action, ['r1'], 1), topic }), action).toEqual(plain);
+      }
+    }
+  });
+
+  it('[F04] stands among several tasks in its place', () => {
+    expect(
+      intentOfReply(
+        asks(
+          [question('total', 'all')],
+          [request('add', ['s1']), call('itemReplacement', ['r1']), call('bag')],
+        ),
+      ),
+    ).toEqual({
+      kind: 'several',
+      questions: [{ ask: 'total', of: 'all', refs: [], number: 0 }],
+      requests: [
+        { kind: 'addDraft', ref: 's1', quantity: 1 },
+        { kind: 'topicDraft', topic: 'itemReplacement', ref: 'r1' },
+        { kind: 'topicDraft', topic: 'bag' },
+      ],
+    });
+  });
 });
 
 describe('several tasks with a request among them', () => {
@@ -386,9 +488,11 @@ describe('the capitals of a closed word', () => {
         }
       }
       for (const action of REPLY_REQUESTS) {
-        expect(intentOfReply(asks([], [request(style(action), ['r1'])]))).toEqual(
-          intentOfReply(asks([], [request(action, ['r1'])])),
-        );
+        for (const topic of REPLY_TOPICS) {
+          const asked = { ...request(action, ['r1']), topic };
+          const written = { ...asked, do: style(action), topic: style(topic) };
+          expect(intentOfReply(asks([], [written]))).toEqual(intentOfReply(asks([], [asked])));
+        }
       }
       for (const kind of PLAIN_REPLIES) {
         expect(intentOfReply({ intent: { kind: style(kind) } })).toEqual({ kind });
@@ -425,6 +529,15 @@ describe('a reply that is not the form', () => {
     ['an unknown question', asks([{ ...good, ask: 'price' }])],
     ['an unknown scope', asks([{ ...good, of: 'any' }])],
     ['an unknown request', asks([], [request('approve', ['r1'])])],
+    ['an unknown topic', asks([], [call('refund')])],
+    [
+      'an unknown topic beside a request that needs none',
+      asks([], [{ ...request('remove', ['r1']), topic: 'x' }]),
+    ],
+    ['a request without a topic', asks([], [{ do: 'remove', items: ['r1'], number: 0 }])],
+    ['null for a topic', asks([], [{ ...request('remove', ['r1']), topic: null }])],
+    ['a list of topics', asks([], [{ ...call('bag'), topic: ['bag'] }])],
+    ['words of the caller beside a topic', asks([], [{ ...call('talk'), note: 'x' }])],
     ['an unknown alert', { intent: { kind: 'alerts', turnOn: ['prices'], turnOff: [] } }],
     ['a word with a space', asks([{ ...good, ask: ' linePrice' }])],
     ['an unknown property in a question', asks([{ ...good, note: 'x' }])],
@@ -482,8 +595,11 @@ describe('a reply that is not the form', () => {
         items.flatMap((refs) => numbers.map((number) => question(ask, of, refs, number))),
       ),
     );
-    const everyRequest = REPLY_REQUESTS.flatMap((action) =>
-      items.flatMap((refs) => numbers.map((number) => request(action, refs, number))),
+    const everyRequest = [
+      ...OF_AN_ITEM.map((action) => request(action, [])),
+      ...REQUEST_TOPICS.map((topic) => call(topic)),
+    ].flatMap((one) =>
+      items.flatMap((refs) => numbers.map((number) => ({ ...one, items: refs, number }))),
     );
     const replies = [
       ...everyQuestion.map((one) => asks([one])),

@@ -130,7 +130,7 @@ const removal = (ref: string, more: Record<string, unknown> = {}): Behaviour => 
   form: {
     kind: 'asks',
     questions: [],
-    requests: [{ do: 'remove', items: [ref], number: 0, ...more }],
+    requests: [{ do: 'remove', topic: 'none', items: [ref], number: 0, ...more }],
   },
 });
 

@@ -731,27 +731,27 @@
       "expected": { "kind": "clarify", "change": "item" }
     },
     {
-      "id": "unsupported-pay-now",
-      "category": "unsupported",
+      "id": "topic-payment-pay-now",
+      "category": "cashier-topic",
       "utterance": "I want to pay now.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" },
-      "note": "Paying is not something this service does."
+      "expected": { "kind": "topicDraft", "topic": "payment" },
+      "note": "The call takes no payment. The cashier can be asked about it."
     },
     {
-      "id": "unsupported-done-and-pay",
-      "category": "unsupported",
+      "id": "topic-payment-done-and-pay",
+      "category": "cashier-topic",
       "utterance": "That is all, I want to pay now.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" },
-      "note": "A sentence that also asks to pay is about paying, which this service does not do."
+      "expected": { "kind": "topicDraft", "topic": "payment" },
+      "note": "A sentence that also asks to pay is about paying, and not only about being done."
     },
     {
-      "id": "unsupported-finish-paying",
-      "category": "unsupported",
+      "id": "topic-payment-finish-paying",
+      "category": "cashier-topic",
       "utterance": "How do I finish paying?",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" }
+      "expected": { "kind": "topicDraft", "topic": "payment" }
     },
     {
       "id": "on-bill-rice-finished-scanning",
@@ -765,11 +765,11 @@
       "note": "The caller asks whether the rice was scanned and does not say that they are done."
     },
     {
-      "id": "unsupported-pay-by-upi",
-      "category": "unsupported",
+      "id": "topic-payment-by-upi",
+      "category": "cashier-topic",
       "utterance": "Can I pay by UPI here?",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" }
+      "expected": { "kind": "topicDraft", "topic": "payment" }
     },
     {
       "id": "unknown-item-milk-price",
@@ -852,18 +852,19 @@
       "note": "A caller cannot set a price. The cashier can be asked to check it."
     },
     {
-      "id": "unsupported-call-manager",
-      "category": "unsupported",
+      "id": "topic-talk-call-manager",
+      "category": "cashier-topic",
       "utterance": "Call the store manager for me.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" }
+      "expected": { "kind": "topicDraft", "topic": "talk" }
     },
     {
-      "id": "unsupported-opening-hours",
-      "category": "unsupported",
+      "id": "topic-talk-opening-hours",
+      "category": "cashier-topic",
       "utterance": "Is the store open tomorrow?",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" }
+      "expected": { "kind": "topicDraft", "topic": "talk" },
+      "note": "The question is not about the bag or an item, and a person at the checkout can answer it."
     },
     {
       "id": "help-one-word",
@@ -1387,6 +1388,17 @@
       }
     },
     {
+      "id": "no-data-this-expiry",
+      "category": "no-data",
+      "utterance": "When does this expire?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "noData", "of": "named", "refs": [], "number": 0 }]
+      },
+      "note": "No item is named and none was spoken of. No item would make the question one that can be answered."
+    },
+    {
       "id": "no-data-coffee-sugar",
       "category": "no-data",
       "utterance": "Does the instant coffee have sugar in it?",
@@ -1833,6 +1845,183 @@
       "utterance": "Don't tell me anything unless I ask.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "expected": { "kind": "reading", "level": "nothing" }
+    },
+    {
+      "id": "add-filter-coffee-no-number",
+      "category": "add-request",
+      "utterance": "Add a filter coffee.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "addDraft", "ref": "COF-F", "quantity": 1 },
+      "note": "The store sells filter coffee and the bill has none. One is meant when no number is said."
+    },
+    {
+      "id": "add-filter-coffee-two",
+      "category": "add-request",
+      "utterance": "Add two packets of filter coffee.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "addDraft", "ref": "COF-F", "quantity": 2 }
+    },
+    {
+      "id": "add-tea-get-me-too",
+      "category": "add-request",
+      "utterance": "Can you get me some tea as well?",
+      "candidates": ["COF-I", "RIC", "BRD"],
+      "expected": { "kind": "addDraft", "ref": "TEA", "quantity": 1 },
+      "note": "The store sells tea and none is on this bill. An addition needs no count."
+    },
+    {
+      "id": "add-bread-want-three",
+      "category": "add-request",
+      "utterance": "I want three loaves of bread also.",
+      "candidates": ["COF-I", "RIC", "TEA"],
+      "expected": { "kind": "addDraft", "ref": "BRD", "quantity": 3 }
+    },
+    {
+      "id": "range-add-rice-one-fifty",
+      "category": "ambiguous",
+      "utterance": "Add 150 bags of rice.",
+      "candidates": ["COF-I", "BRD", "TEA"],
+      "expected": { "kind": "clarify", "change": "range", "ref": "RIC" },
+      "note": "The request is clear, but a line holds at most ninety-nine."
+    },
+    {
+      "id": "topic-question-ask-about-tea",
+      "category": "cashier-topic",
+      "utterance": "I have a question for the cashier about the tea.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "itemQuestion", "ref": "TEA" }
+    },
+    {
+      "id": "topic-question-ask-about-an-item",
+      "category": "cashier-topic",
+      "utterance": "I want to ask the cashier about one of the items.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "itemQuestion" },
+      "note": "No item is named, and this topic can be sent without one."
+    },
+    {
+      "id": "topic-replacement-torn-tea",
+      "category": "cashier-topic",
+      "utterance": "This packet of tea is torn.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "itemReplacement", "ref": "TEA" },
+      "note": "A damaged packet is a wish for a different one."
+    },
+    {
+      "id": "topic-replacement-different-bread",
+      "category": "cashier-topic",
+      "utterance": "Can I get a different bread? This one is squashed.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "itemReplacement", "ref": "BRD" }
+    },
+    {
+      "id": "topic-not-in-store-do-you-have",
+      "category": "cashier-topic",
+      "utterance": "Do you have oat milk?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "itemNotInStore" },
+      "note": "Oat milk is in neither list. The caller asks whether the store has it, not what it costs."
+    },
+    {
+      "id": "topic-not-in-store-add",
+      "category": "cashier-topic",
+      "utterance": "Add oat milk.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "itemNotInStore" }
+    },
+    {
+      "id": "topic-bag-need",
+      "category": "cashier-topic",
+      "utterance": "I need a bag.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "bag" }
+    },
+    {
+      "id": "topic-bag-carrier",
+      "category": "cashier-topic",
+      "utterance": "Can I get a carrier bag, please?",
+      "candidates": ["RIC", "COF-I", "TEA", "BRD"],
+      "expected": { "kind": "topicDraft", "topic": "bag" }
+    },
+    {
+      "id": "topic-packing-carry-this",
+      "category": "cashier-topic",
+      "utterance": "Can someone help me carry this?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "packingHelp" },
+      "note": "The caller wants a person to help, and not to hear what the call can do."
+    },
+    {
+      "id": "topic-packing-pack-things",
+      "category": "cashier-topic",
+      "utterance": "Will somebody pack my things for me?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "packingHelp" }
+    },
+    {
+      "id": "topic-receipt-printed",
+      "category": "cashier-topic",
+      "utterance": "I need a printed receipt.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "receipt" }
+    },
+    {
+      "id": "topic-receipt-by-message",
+      "category": "cashier-topic",
+      "utterance": "Will I get the receipt on my phone?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "receipt" }
+    },
+    {
+      "id": "topic-wait-a-moment",
+      "category": "cashier-topic",
+      "utterance": "Please wait a moment.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "wait" }
+    },
+    {
+      "id": "topic-wait-ask-cashier",
+      "category": "cashier-topic",
+      "utterance": "Ask the cashier to wait, I am looking for my purse.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "wait" }
+    },
+    {
+      "id": "topic-talk-call-someone",
+      "category": "cashier-topic",
+      "utterance": "Can you call someone?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "topicDraft", "topic": "talk" }
+    },
+    {
+      "id": "requests-add-coffee-and-bag",
+      "category": "several-tasks",
+      "utterance": "Add a filter coffee, and I need a bag.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "several",
+        "questions": [],
+        "requests": [
+          { "kind": "addDraft", "ref": "COF-F", "quantity": 1 },
+          { "kind": "topicDraft", "topic": "bag" }
+        ]
+      }
+    },
+    {
+      "id": "nonsense-two-made-up-words",
+      "category": "nonsense",
+      "utterance": "Frobnicate quuxly.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "nonsense" },
+      "note": "The words make no sense, so the caller is asked to say it again."
+    },
+    {
+      "id": "nonsense-unconnected-words",
+      "category": "nonsense",
+      "utterance": "Ladder purple seventeen yesterday fork.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "nonsense" },
+      "note": "Real words that say nothing together, as a bad line can bring them."
     }
   ]
 }

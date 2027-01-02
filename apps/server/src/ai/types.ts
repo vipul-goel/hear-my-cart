@@ -50,8 +50,9 @@ export interface IntentContext {
   readonly candidates: readonly IntentCandidate[];
   /**
    * The items the store sells that have no line on the bill: `s1`, `s2`, ... A question may be about
-   * one. A request about one is well formed, and the caller refuses it: the item is not on the bill.
-   * Left out when they are not known, which is not the same as none.
+   * one, and so may a request to add it. Any other request about one is well formed, and the caller
+   * refuses it: the item is not on the bill. Left out when they are not known, which is not the same
+   * as none.
    */
   readonly storeItems?: readonly IntentCandidate[];
   /** Oldest first. */

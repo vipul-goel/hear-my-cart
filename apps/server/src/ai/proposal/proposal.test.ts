@@ -45,6 +45,7 @@ describe('reply validation', () => {
     { kind: 'stopWatch' },
     { kind: 'finish' },
     { kind: 'clarify' },
+    { kind: 'nonsense' },
     { kind: 'unsupported' },
   ];
 
@@ -132,6 +133,14 @@ describe('reply validation', () => {
     // An item of the store in a request or a watch is well formed: the caller refuses it.
     { kind: 'removeDraft', ref: 's1' },
     { kind: 'watch', ref: 's2' },
+    // An addition and a topic may name an item of either list.
+    { kind: 'addDraft', ref: 's1', quantity: 1 },
+    { kind: 'addDraft', ref: 'r1', quantity: 99 },
+    { kind: 'topicDraft', topic: 'bag' },
+    { kind: 'topicDraft', topic: 'itemReplacement', ref: 'r2' },
+    { kind: 'topicDraft', topic: 'itemQuestion', ref: 's2' },
+    several([], [removal, { kind: 'addDraft', ref: 's2', quantity: 2 }]),
+    several([question()], [{ kind: 'topicDraft', topic: 'itemQuestion', ref: 'r1' }]),
   ];
 
   it.each(acceptedWithStore)('[F02] accepts %j when both lists of items were sent', (intent) => {
@@ -163,6 +172,22 @@ describe('reply validation', () => {
       { kind: 'clarify', change: 'range', ref: 'r7' },
     ],
     ['a clarification that names an item it does not need', { kind: 'clarify', ref: 'r1' }],
+    ['an addition of an item that was not sent', { kind: 'addDraft', ref: 's3', quantity: 1 }],
+    [
+      'a topic about an item that was not sent',
+      { kind: 'topicDraft', topic: 'itemQuestion', ref: 'r3' },
+    ],
+    [
+      'several tasks with an addition of an item that was not sent',
+      several([], [removal, { kind: 'addDraft', ref: 's9', quantity: 1 }]),
+    ],
+    [
+      'several tasks with a topic about an item that was not sent',
+      several([question()], [{ kind: 'topicDraft', topic: 'itemReplacement', ref: 'r9' }]),
+    ],
+    ['an addition of none', { kind: 'addDraft', ref: 's1', quantity: 0 }],
+    ['an addition above the range', { kind: 'addDraft', ref: 's1', quantity: 100 }],
+    ['an item with a topic that takes none', { kind: 'topicDraft', topic: 'bag', ref: 'r1' }],
     ['no question at all', questions()],
     ['several tasks with no request', several([question(), question()], [])],
     ['one request called several tasks', several([], [removal])],
@@ -195,6 +220,8 @@ describe('reply validation', () => {
     for (const intent of [
       questions(question({ refs: ['s1'] })),
       { kind: 'removeDraft', ref: 's1' },
+      { kind: 'addDraft', ref: 's1', quantity: 1 },
+      { kind: 'topicDraft', topic: 'itemQuestion', ref: 's1' },
     ]) {
       expect(validateIntent(intent, withStore)).toEqual(ok(intent));
       expect(validateIntent(intent, context)).toEqual(invalid);
