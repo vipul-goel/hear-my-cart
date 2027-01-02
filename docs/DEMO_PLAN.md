@@ -59,8 +59,8 @@ Each call has a bill of its own. It begins empty, and a simulated cashier scans 
 | Step | Do this | You should hear | Total |
 | --- | --- | --- | --- |
 | 1 | Dial, and listen. | "Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call. To try the demo, say demo. If you have a code from the cashier, say code." |  |
-| 2 | Say "demo". Then only listen. It is your turn when you have heard "You can ask me anything about it, or say only totals, or stop reading." | The bill, item by item, as in the list below. You do not have to ask for anything. | ₹0, then **₹1,140** |
-| 3 | Say "How many coffees?" | "Instant coffee. Two packets are on the register." | ₹1,140 |
+| 2 | Say "demo". Then only listen. It is your turn when you have heard the total of one thousand one hundred forty rupees. | The bill, item by item, as in the list below. You do not have to ask for anything. | ₹0, then **₹1,140** |
+| 3 | Say "How many coffees?" If you hear "I did not catch that. Please say it again.", say the question again. | "Instant coffee. Two packets are on the register." | ₹1,140 |
 | 4 | Say "Ask them to make it one." | "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it." Nothing has been sent. | ₹1,140 |
 | 5 | Wait until the voice has stopped, count to three, and say "yes". | "Sending your request." Then: "The simulated cashier received your request and is checking it." The bill has not changed yet. | ₹1,140 |
 | 6 | Wait. Say nothing. | After about 5 seconds: "Your bill now shows one packet. Your current total is nine hundred rupees." Then: "Ask about another item, or say, I'm finished." | **₹900** |
@@ -109,6 +109,7 @@ Make a fresh call and do steps 1 and 2 of the judge path (**₹1,140**). Ask for
 
 - **The call asks the question again after your "yes".** The "yes" came too early, had other words with it, or came after the call had said something else. Nothing was sent. Wait about three seconds after the voice has stopped, then say only "yes", or press 1. A 1 needs no such wait once the message has finished, unless you have just said something. Then you can hear "Nothing was sent yet. Let me ask again.", and the question once more: press 1 after that reading.
 - **You hear "I did not catch that. Please say it again."** Say it again. This can happen to the first sentence after "demo", when the call cannot tell that you began it after the demo had started.
+- **You hear a total and "You can ask me anything about it, or say only totals, or stop reading." before the tea.** A sound or a key held up the next scan. Wait for the tea and the total of one thousand one hundred forty rupees. That sentence does not come again.
 - **You spoke while the bill was being read.** That is allowed. The call stops, answers, and then reads what you missed. To get the totals above, listen until the total first.
 - **You are lost.** Say "What did I miss?", or press 0 for help or 7 to hear the last message again.
 - **You want to cancel.** Say "no", or press 2, at any time during a readback. A readback that nobody answers is dropped after 45 seconds.
@@ -166,7 +167,7 @@ If you confirm another change, your totals leave the paths above for that call. 
 | 5 | Say nothing. | Say "yes". | "Waiting for the cashier to accept." Under Pairing the page shows a pending caller. | ₹0 |
 | 6 | Within 30 seconds click **Accept caller**. Then wait for the second sentence. | Listen. | "Connected." Then: "Nothing is scanned yet. I will read each item as it is scanned." | ₹0 |
 | 7 | Under Catalog, click these five, one by one: **Scan Instant coffee, 200 g**, **Scan Rice, 5 kg**, **Scan Instant coffee, 200 g** again, **Scan Bread, 400 g**, **Scan Tea, 250 g**. Click the next one as the phone begins to read the one before. | Listen. Ask for nothing until the tea. | "Instant coffee, two hundred grams, two hundred forty rupees." "Rice, five kilos, four hundred rupees." "Instant coffee again. Two packets now, four hundred eighty rupees." "Bread, four hundred grams, one hundred rupees." "Tea, two hundred fifty grams, one hundred sixty rupees." | **₹1,140** |
-| 8 | Do nothing until step 11. | **Interrupt:** while the phone reads the tea or the total, say "How many coffees?" | The phone stops and answers: "Instant coffee. Two packets are on the register." Then it says again what you cut off. Listen on until it has given the total, the offer on the rice, and "You can ask me anything about it, or say only totals, or stop reading." | ₹1,140 |
+| 8 | Do nothing until step 11. | **Interrupt:** while the phone reads the tea or the total, say "How many coffees?" | The phone stops and answers: "Instant coffee. Two packets are on the register." Then it says again what you cut off. Listen on until it has given the total of one thousand one hundred forty rupees. The offer on the rice and "You can ask me anything about it, or say only totals, or stop reading." follow it, unless they came with an earlier total. | ₹1,140 |
 | 9 | Do nothing. | **In your own words,** ask for one instant coffee in place of two. Do not read a sentence from a page. | "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it." If it does not understand you, say "Ask them to make the instant coffee one." | ₹1,140 |
 | 10 | Do nothing, and say nothing. | Wait until the voice has stopped, count to three, and say "yes". | "Sending your request." A card appears under Requests: "Instant coffee, 200 g", marked "New request", with 2 and 1. Then: "Your request is on the cashier’s screen." Basket still shows two. | ₹1,140 |
 | 11 | On the card, click **Change to 1**. Do not touch Basket: the click changes it. | Listen. | Basket shows one first. Then: "Your bill now shows one packet. Your current total is nine hundred rupees." | **₹900** |
@@ -180,6 +181,8 @@ Good to know:
 - If the code runs out, or the phone says that pairing did not complete, the cashier clicks **Issue new code**. If the phone is back at the choices of the welcome, the caller says "code" again. Then go on from step 4 with the new digits.
 - Items scanned faster than the phone speaks are told together, for example "Bread, one hundred rupees, and tea, one hundred sixty rupees." None is left out.
 - If you stop scanning for about 2 seconds, the phone gives the total so far. The offer on the rice comes with the first total after the rice is scanned.
+- "You can ask me anything about it, or say only totals, or stop reading." is said once in a call. If it came with an earlier total in step 7, or was cut off, it does not come again: go on with step 9 once you have heard the total of one thousand one hundred forty rupees.
+- If the phone says "I did not catch that. Please say it again.", say it again. This can happen to the first sentence after "Connected."
 - If the register takes more than 2 seconds after step 11, the caller hears "Approved. I’m waiting for the register."
 - Keys do the same as the words: 2 for "code", the six digits, 1 for "yes" and 2 for "no". `*` clears the digits typed so far.
 
@@ -249,7 +252,7 @@ Cross-lane isolation tests are defined in [TEST_PLAN.md](TEST_PLAN.md) (T01).
 
 Three rules for typing:
 
-- **Listen first.** Type nothing until the bill, its total and the last line have been shown, and about three seconds more.
+- **Listen first.** Type nothing until the bill and its total of ₹1,140 have been shown, and then nothing new for about three seconds. The last line, "You can ask me anything about it, or say only totals, or stop reading.", is said once in a call. If it came with an earlier total, do not wait for it.
 - **To send a request** type `/1` once the whole readback is on the screen. `(more)` at the end of a sentence means that more is to come. You can type `yes` in its place: count to four after the readback, then type it and press Enter. If either comes too early, nothing is sent, and the call says so.
 - **If the call says "I did not catch that. Please say it again."**, type the sentence again.
 
@@ -283,7 +286,7 @@ Keep the register page visible: the call says that a card is on the cashier's sc
 | 2 |  | `npm run dev:caller`, then `code` | The welcome. Then: "Please say the six-digit code from the cashier." | ₹0 |
 | 3 |  | `/` and the six digits | The lane and the store, then "Shall I connect you?" | ₹0 |
 | 4 |  | `/1` | "Waiting for the cashier to accept." | ₹0 |
-| 5 | Click **Accept caller** within 30 seconds. Then scan as in step 7 of section 3. |  | "Connected." and "Nothing is scanned yet. I will read each item as it is scanned." Then each item, the total with the offer, and the last line. | ₹1,140 |
+| 5 | Click **Accept caller** within 30 seconds. Then scan as in step 7 of section 3. |  | "Connected." and "Nothing is scanned yet. I will read each item as it is scanned." Then each item, the total with the offer, and the last line. If you stop scanning for about 2 seconds before the tea, the offer and the last line can come with an earlier total, and then not again. | ₹1,140 |
 | 6 |  | `How many coffees?` | "Instant coffee. Two packets are on the register." | ₹1,140 |
 | 7 |  | `Ask them to make it one.` | The coffee readback. | ₹1,140 |
 | 8 |  | `/1`, or `yes` after a count of four | "Sending your request." A card appears. Then: "Your request is on the cashier’s screen." | ₹1,140 |
@@ -333,7 +336,7 @@ Stages are in build order. Only the last one is a phone call.
 | Solo mode | The judge path with the simulated cashier, in each order. | The solo run of section 4. Tests in `tests/integration/solo`. | A phone call. |
 | Release candidate | The whole product on a host: real number, real model. | Sections 2 and 3, and the checklist of section 6. | Reached once, with build `6221566`, on two calls on 31 December 2026. They are not a pass of T17 ([the record](evidence/T17-demo-calls-31-december.md)). The present build has not been run on a host. |
 
-**What the two calls settled.** A call can pair by speech alone, with the code spoken. A plain spoken "yes" can send a request, in a solo demo and at a staffed checkout. Each of the six requests was followed by its outcome.
+**What the two calls settled.** The solo demo can be chosen by speech. At a staffed checkout the code can be spoken, and so can the yes to the lane. A plain spoken "yes" can send a request, in a solo demo and at a staffed checkout. Each of the six requests was followed by its outcome.
 
 **What no phone call has shown yet.**
 
@@ -448,6 +451,8 @@ Rules:
 | 9. Ready and end | 2:13 to 2:28 | The cashier clicks **Ready for review**, then **End: complete the simulated checkout**. | "Your basket is marked ready for checkout. Four different items are on your bill, one of each. Your current total is eight hundred sixty rupees. Shall I read every item?" "The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye." |  |
 | 10. Who and how | 2:28 to 2:42 | One drawing: phone, Twilio, server, register. Label with the limits: "Simulated register and store. English only. No payment. Not yet tried with shoppers." Change the last one if that changes. |  | Voice-over: "Hear My Cart is for blind and low-vision shoppers. Twilio turns speech into text and back. A language model works out what the shopper asks. Every price and total comes from the register, and the cashier decides." |
 | 11. Try it | 2:42 to 2:47 | A card: "Call, say demo, and listen.", with the number once one is published. "Synthetic demo. No real store, no real payment." |  |  |
+
+**Shots 3 and 4.** Scan without a long pause. If you stop for about 2 seconds, the call gives the total so far, and the offer on the rice and "You can ask me anything about it, or say only totals, or stop reading." can come with it. They are then missing from shot 4. Go on with shot 5 once you have heard the total of one thousand one hundred forty rupees.
 
 **How the times were worked out.** They are not timed. The call is taken to speak about four words a second, a pace worked out from the two calls of 31 December 2026, and people three. A single word of a person counts as half a second. The welcome, a readback of an item, the two lines after a "yes" and an outcome have a length from the range seen on those calls. The pauses are allowances, not measurements: 2 seconds before the reply to a sentence and before the total, 3 before a "yes" and 1 after it, 1.5 of quiet between the answer to an interruption and the line that was cut off, half a second between two lines, and 1.5 for dialling or for a click and what follows. Shots 6, 8 and 10 hold the picture for 3 seconds, 1 second and 1 second more, and shot 11 stands for 5. Each shot is rounded up to a whole second.
 

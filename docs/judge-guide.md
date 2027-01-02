@@ -17,8 +17,8 @@ You need only a phone and a quiet place. No website, sign-in or second person. T
    - "Instant coffee again. Two packets now, four hundred eighty rupees."
    - "Bread, four hundred grams, one hundred rupees."
    - "Tea, two hundred fifty grams, one hundred sixty rupees."
-   - "Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it."
-   - "You can ask me anything about it, or say only totals, or stop reading." **Now it is your turn.**
+   - "Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it." **After this total it is your turn.**
+   - "You can ask me anything about it, or say only totals, or stop reading." This is said once in a call.
 3. **Ask: "How many coffees?"** You hear: "Instant coffee. Two packets are on the register."
 4. **Straight after that, say: "Ask them to make it one."** If you said something else in between, say: "Ask them to make the instant coffee one." You hear: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it." Nothing has been sent yet.
 5. **Wait until the voice has stopped, count to three, and say "yes".** You hear: "Sending your request." and "The simulated cashier received your request and is checking it."
@@ -34,6 +34,7 @@ Only "yes" has to wait. "No" cancels a request at once, also while it is read to
 - **Nothing was sent after your "yes".** When the voice has stopped, count to three and say only "yes", or press 1.
 - **The call says each time "I could not confirm that the message finished playing, so nothing was sent. I will read it again."** Then requests are switched off on this number. Say "no", then "I'm finished". The total stays ₹1,140.
 - **It did not catch your words.** Say them again. You may also speak while the bill is read: the call stops, answers, and reads what you missed.
+- **You hear a total and "You can ask me anything about it, or say only totals, or stop reading." before the tea.** A sound or a key held up the next item. Wait for the tea and the total of one thousand one hundred forty rupees. That sentence does not come again.
 - **You are lost.** Say "What did I miss?" or "help", or press 0.
 - **The call drops.** Call again. The demo starts from the beginning.
 - **Somebody near you says "yes" after the question.** It can count as yours.
