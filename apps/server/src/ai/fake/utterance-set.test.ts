@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import {
   CLARIFY_CHANGES,
   IntentSchema,
@@ -23,6 +25,14 @@ import {
   type ReplyQuestion,
   type ReplyRequest,
 } from '../live/reply.js';
+import {
+  callCommand,
+  goOnReply,
+  saysStop,
+  welcomeChoice,
+  yesNo,
+} from '../../voice/dialog/spoken/index.js';
+import { checkEveryHarness, harness, lastSent } from '../../voice/dialog/resolve/test-support.js';
 import { validateIntent } from '../proposal/index.js';
 import { defaultFakeIntent } from './index.js';
 
@@ -33,7 +43,7 @@ import { defaultFakeIntent } from './index.js';
  */
 
 /** The longest list: each entry is one paid request to each model. */
-const MOST_ENTRIES = 225;
+const MOST_ENTRIES = 240;
 
 interface Entry {
   readonly id: string;
@@ -437,6 +447,116 @@ describe('the sentences for a comparison of models', () => {
       const told = TASKS.filter(({ id }) => id.startsWith(start));
       expect(told.filter(({ requests }) => requests.length === 0).length).toBeGreaterThanOrEqual(2);
     }
+  });
+});
+
+describe('the sentences that the demo plan prints for the caller', () => {
+  checkEveryHarness();
+
+  /** Sections 2 and 3 of the plan: the calls by phone. */
+  const PLAN = readFileSync(new URL('../../../../../docs/DEMO_PLAN.md', import.meta.url), 'utf8');
+  const CALLS = PLAN.slice(PLAN.indexOf('\n## 2. '), PLAN.indexOf('\n## 4. '));
+
+  /** Sentences for the model: the entry of each, and the entries said before it on the same call. */
+  const ADDED: readonly (readonly [string, string, readonly string[]])[] = [
+    ['How many coffees?', 'demo-how-many-coffees', []],
+    ['Ask them to make it one.', 'demo-make-it-one', ['demo-how-many-coffees']],
+    [
+      'Ask them to make the instant coffee one.',
+      'demo-instant-coffee-one',
+      ['demo-how-many-coffees'],
+    ],
+    [
+      'Ask them to check the rice discount.',
+      'demo-check-rice-discount',
+      ['demo-how-many-coffees', 'demo-make-it-one'],
+    ],
+    ['What is on my bill?', 'demo-what-is-on-my-bill', []],
+    ['How much is the bread?', 'demo-bread-how-much', []],
+    ['And the whole line?', 'demo-bread-whole-line', ['demo-bread-how-much']],
+    ['Why are there two coffees?', 'demo-why-two-coffees', []],
+    ['What is the total?', 'demo-what-is-the-total', []],
+    ['Are there any discounts?', 'demo-any-discounts', []],
+    ['What changed?', 'demo-what-changed', []],
+    ['When does the tea expire?', 'demo-tea-expiry', []],
+    ['Remove the bread.', 'demo-remove-bread', []],
+    ['Make the coffee two.', 'demo-make-coffee-two', []],
+    ['Ask them to check the price of the tea.', 'demo-check-tea-price', []],
+  ];
+  const OTHERS: readonly (readonly [string, string])[] = [
+    ['Add a filter coffee.', 'add-filter-coffee-no-number'],
+    ['The filter one.', 'follow-up-filter-one-to-add'],
+    ['I need a bag.', 'topic-bag-need'],
+  ];
+
+  it.each([...ADDED.map(([words, id]) => [words, id] as const), ...OTHERS])(
+    '[F04] "%s" is for the model and is in the list once',
+    (utterance, id) => {
+      expect(CALLS).toContain(`"${utterance}"`);
+      expect(ENTRIES.filter((entry) => entry.utterance === utterance)).toEqual([entryOf(id)]);
+      // No closed list of the call takes it before the model is asked.
+      expect(callCommand(utterance)).toBeNull();
+      expect(saysStop(utterance)).toBe(false);
+      expect(goOnReply(utterance)).toBeNull();
+      expect(yesNo(utterance, 'draft')).toBe('unclear');
+    },
+  );
+
+  it('[F04] every entry made for the plan is one of them', () => {
+    const made = ENTRIES.filter(({ id }) => id.startsWith('demo-')).map(({ id }) => id);
+    expect(made.sort()).toEqual(ADDED.map(([, id]) => id).sort());
+  });
+
+  it.each([
+    ["I'm finished", 'finished'],
+    ['What did I miss?', 'whatIsLeft'],
+    ['Only totals', 'readTotals'],
+    ['stop reading', 'readNothing'],
+    ['Stop reading.', 'readNothing'],
+    ['read every item', 'readItems'],
+  ])('[F04] "%s" is settled without the model and is not in the list', (words, command) => {
+    expect(CALLS).toContain(`"${words}"`);
+    expect(callCommand(words)).toBe(command);
+    const bare = (text: string): string => text.toLowerCase().replace(/[.?]$/, '');
+    expect(ENTRIES.filter(({ utterance }) => bare(utterance) === bare(words))).toEqual([]);
+  });
+
+  it('[F04] the words of the welcome and a bare yes or no are settled without the model', () => {
+    expect(welcomeChoice('demo')).toEqual({ kind: 'solo' });
+    expect(welcomeChoice('code')).toEqual({ kind: 'staffed' });
+    expect([yesNo('yes', 'draft'), yesNo('no', 'draft')]).toEqual(['yes', 'no']);
+    const sent = ENTRIES.map(({ utterance }) => utterance.toLowerCase().replace(/[.?]$/, ''));
+    for (const word of ['demo', 'code', 'yes', 'no']) expect(sent).not.toContain(word);
+  });
+
+  it.each(ADDED)('[F04] "%s" is listed with what a call sends then', async (_words, id, before) => {
+    const h = harness({
+      // Each sentence gets the answer that is expected for it, by the references that were sent.
+      answer: (context) => {
+        const said = ENTRIES.find(
+          (entry) => entry.id.startsWith('demo-') && entry.utterance === context.utterance,
+        );
+        const items = [...context.candidates, ...(context.storeItems ?? [])];
+        const refFor = (sku: string): string =>
+          items.find(({ label }) => label === LABELS.get(sku))?.ref ?? 'unknown';
+        return IntentSchema.parse(withRefs(said?.expected, refFor).mapped);
+      },
+    });
+    for (const earlier of before) {
+      const resolution = await h.say(entryOf(earlier).utterance);
+      if (resolution.kind !== 'change') continue;
+      // It is read back, sent and carried out before the next sentence.
+      h.resolver.endTask?.();
+      h.facades.register.setQuantity('COF-I', 1);
+    }
+    const entry = entryOf(id);
+    const resolution = await h.say(entry.utterance);
+    expect(lastSent(h)).toEqual(sentFor(entry).context);
+    expect(['query', 'questions', 'change', 'refuse']).toContain(resolution.kind);
+    // Only the coffee that is at two already is refused, and that by the register.
+    expect(resolution.kind === 'refuse' ? [id, resolution.reason] : null).toEqual(
+      id === 'demo-make-coffee-two' ? [id, 'noChange'] : null,
+    );
   });
 });
 

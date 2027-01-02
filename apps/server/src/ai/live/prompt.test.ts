@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+
 import { OPEN_ASKS, QUESTION_SCOPES, REQUEST_TOPICS } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import basket from '../../../../../fixtures/basket.json' with { type: 'json' };
+import list from '../../../../../fixtures/utterances.json' with { type: 'json' };
 import { buildIntentContext } from '../context/index.js';
 import type { IntentContext } from '../types.js';
 import {
@@ -130,8 +133,68 @@ describe('the system prompt', () => {
       'a yes brings no earlier request back',
       'Never give the request of an earlier turn again because of them: they are unsupported.',
     ],
+    [
+      'how many, or why so many, is the quantity',
+      'quantity: how many of it, or why there are so many. Such a question is never callCashier.',
+    ],
+    [
+      'a plain question asks nobody',
+      'Not for a plain question: only when the shopper wants somebody asked or told.',
+    ],
+    [
+      'a wish to ask about an item that is not named is no clarification',
+      'A wish to ask about an item without saying which is itemQuestion with items empty, and not clarify.',
+    ],
+    [
+      'words that fit several items make one request',
+      'When the words could mean several items and it is not said which, make one request that lists them all, not one request for each, and leave items empty in a question.',
+    ],
+    [
+      'several items that are meant make a request each',
+      'When the shopper says that more than one item is meant, as by naming each, list them all in one question, and make one request for each.',
+    ],
   ])('[F04] has a rule: %s', (_name, sentence) => {
     expect(PROMPT).toContain(sentence);
+  });
+
+  describe('holds no sentence that it is tried with', () => {
+    /** Words alone, with a space at each end, so that only whole words are found. */
+    const wordsOf = (text: string): string =>
+      ` ${text
+        .toLowerCase()
+        .replace(/[^a-z0-9']+/g, ' ')
+        .trim()} `;
+    const IN_PROMPT = wordsOf(PROMPT);
+    const EXAMPLES = [...PROMPT.matchAll(/"([^"]+)"/g)].map(([, words = '']) => wordsOf(words));
+    const LISTED = [...new Set(list.utterances.map(({ utterance }) => wordsOf(utterance)))];
+
+    it('[F04] none of the list, but for three that are words of its own rules', () => {
+      expect(LISTED.length).toBeGreaterThan(200);
+      expect(EXAMPLES.length).toBeGreaterThan(5);
+      expect(EXAMPLES.filter((example) => LISTED.includes(example))).toEqual([]);
+      // "help" is a word of the form, "nothing else" and "what changed" are in its explanations.
+      expect(LISTED.filter((words) => IN_PROMPT.includes(words)).sort()).toEqual([
+        ' help ',
+        ' nothing else ',
+        ' what changed ',
+      ]);
+    });
+
+    it('[F04] none that the demo plan prints, for the caller or for the call', () => {
+      const plan = readFileSync(
+        new URL('../../../../../docs/DEMO_PLAN.md', import.meta.url),
+        'utf8',
+      );
+      const calls = plan.slice(plan.indexOf('\n## 2. '), plan.indexOf('\n## 4. '));
+      const printed = [...calls.matchAll(/"([^"\n]+)"/g)].map(([, words = '']) => wordsOf(words));
+      expect(printed).toContain(wordsOf('Why are there two coffees?'));
+      expect(printed).toContain(wordsOf('Stop reading.'));
+      expect(EXAMPLES.filter((example) => printed.includes(example))).toEqual([]);
+      // One or two words, such as "yes" and "a bag", are no sentence of the caller's own.
+      const sentences = printed.filter((words) => words.trim().split(' ').length > 2);
+      expect(sentences.length).toBeGreaterThan(50);
+      expect(sentences.filter((words) => IN_PROMPT.includes(words))).toEqual([]);
+    });
   });
 
   it('[F04] says in one sentence that the items of the pending question may be of either list', () => {

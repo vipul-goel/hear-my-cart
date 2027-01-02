@@ -2057,6 +2057,125 @@
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "expected": { "kind": "nonsense" },
       "note": "Real words that say nothing together, as a bad line can bring them."
+    },
+    {
+      "id": "demo-how-many-coffees",
+      "category": "item-question",
+      "utterance": "How many coffees?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "quantity", "ref": "COF-I" },
+      "note": "The store sells another coffee, but the words mean the one on the bill."
+    },
+    {
+      "id": "demo-make-it-one",
+      "category": "follow-up",
+      "utterance": "Ask them to make it one.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "recentTurns": [{ "speaker": "caller", "text": "How many coffees?" }],
+      "expected": { "kind": "quantityDraft", "ref": "COF-I", "absoluteQuantity": 1 }
+    },
+    {
+      "id": "demo-instant-coffee-one",
+      "category": "change-request",
+      "utterance": "Ask them to make the instant coffee one.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "recentTurns": [{ "speaker": "caller", "text": "How many coffees?" }],
+      "expected": { "kind": "quantityDraft", "ref": "COF-I", "absoluteQuantity": 1 }
+    },
+    {
+      "id": "demo-check-rice-discount",
+      "category": "review-request",
+      "utterance": "Ask them to check the rice discount.",
+      "candidates": ["RIC", "COF-I", "BRD", "TEA"],
+      "recentTurns": [{ "speaker": "caller", "text": "Ask them to make it one." }],
+      "expected": { "kind": "reviewDraft", "ref": "RIC", "subject": "discount" }
+    },
+    {
+      "id": "demo-what-is-on-my-bill",
+      "category": "list-question",
+      "utterance": "What is on my bill?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "demo-bread-how-much",
+      "category": "item-question",
+      "utterance": "How much is the bread?",
+      "candidates": ["BRD", "COF-I", "RIC", "TEA"],
+      "expected": { "kind": "query", "field": "unitPrice", "ref": "BRD" },
+      "note": "The price of one. The price of the line is an answer of its own."
+    },
+    {
+      "id": "demo-bread-whole-line",
+      "category": "follow-up",
+      "utterance": "And the whole line?",
+      "candidates": ["BRD", "COF-I", "RIC", "TEA"],
+      "recentTurns": [{ "speaker": "caller", "text": "How much is the bread?" }],
+      "expected": { "kind": "query", "field": "linePrice", "ref": "BRD" }
+    },
+    {
+      "id": "demo-why-two-coffees",
+      "category": "item-question",
+      "utterance": "Why are there two coffees?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "quantity", "ref": "COF-I" },
+      "note": "The caller hears the quantity on the register, and nothing is asked of the cashier."
+    },
+    {
+      "id": "demo-what-is-the-total",
+      "category": "bill-question",
+      "utterance": "What is the total?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "total" }
+    },
+    {
+      "id": "demo-any-discounts",
+      "category": "bill-question",
+      "utterance": "Are there any discounts?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "discount" }
+    },
+    {
+      "id": "demo-what-changed",
+      "category": "bill-question",
+      "utterance": "What changed?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "changes" }
+    },
+    {
+      "id": "demo-tea-expiry",
+      "category": "no-data",
+      "utterance": "When does the tea expire?",
+      "candidates": ["TEA", "COF-I", "RIC", "BRD"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "noData", "of": "named", "refs": ["TEA"], "number": 0 }]
+      }
+    },
+    {
+      "id": "demo-remove-bread",
+      "category": "change-request",
+      "utterance": "Remove the bread.",
+      "candidates": ["BRD", "COF-I", "RIC", "TEA"],
+      "expected": { "kind": "removeDraft", "ref": "BRD" }
+    },
+    {
+      "id": "demo-make-coffee-two",
+      "category": "change-request",
+      "utterance": "Make the coffee two.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "quantityDraft", "ref": "COF-I", "absoluteQuantity": 2 },
+      "note": "The model is not told the quantity. The application finds that it is two already."
+    },
+    {
+      "id": "demo-check-tea-price",
+      "category": "review-request",
+      "utterance": "Ask them to check the price of the tea.",
+      "candidates": ["TEA", "COF-I", "RIC", "BRD"],
+      "expected": { "kind": "reviewDraft", "ref": "TEA", "subject": "price" }
     }
   ]
 }
