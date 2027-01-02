@@ -1,8 +1,13 @@
 # Deploying a release
 
-This guide is for any host that meets the [requirements of the design](TRD.md#17-deployment). Each step says what to do and how to check it. It is a procedure, not a record: no step here is reported as done. The seven live calls made so far, from 28 to 30 December 2026, ran only the keypad test flow (`VOICE_FLOW=probe`), so a release has not been heard on a phone yet.
+This guide is for any host that meets the [requirements of the design](TRD.md#17-deployment). Each step says what to do and how to check it. It is a procedure, not a record: no step here is reported as done.
 
-**What a release can do today:** with the settings of this guide no phone call can send or withdraw a request, by voice or by key. With `PLAYBACK_TRACKER` unset the server never takes a readback as finished, so neither a spoken yes nor a 1 counts, and the call says so. With `event` a phone call can send and withdraw a request both ways, but none has yet: `event` has run on phone calls only with the keypad test flow, which sends nothing. A phone caller can ask about a bill, hear a change read back and hear the review total.
+**What a release can do** depends on `PLAYBACK_TRACKER`. With either value a phone call hears its bill read aloud, answers questions about it and gives alerts.
+
+- **`event`:** the caller can also send and withdraw a request, by a spoken yes or by 1. Set it for a release that may send requests.
+- **`fail-closed`, the default:** nothing is sent or withdrawn. The server never takes a readback as finished, so neither a yes nor a 1 counts, and the call says so.
+
+**What has run on a phone:** two calls on 31 December 2026 ran the conversation with build `6221566` and `event`, and a spoken yes sent a request six times ([record](evidence/T17-demo-calls-31-december.md)). No 1 has sent one, and nothing has been withdrawn. Nothing built after `6221566` has been heard on a phone, the bill read aloud included.
 
 The Twilio account, the webhooks and the full list of settings are in [Twilio setup and first live call](twilio-setup.md). This guide links there and does not repeat it.
 
@@ -51,7 +56,7 @@ Three settings decide how a call behaves:
 | Setting | For a release | Value to see in the start-up line |
 |---|---|---|
 | `VOICE_FLOW` | Remove it, or set `full`. The value `probe` is only for the first live-call checks. | `voiceFlow` is `full` |
-| `PLAYBACK_TRACKER` | Leave it unset. With `event` a phone call can send and withdraw a request, by a spoken yes or by 1; no phone call has done so yet. It may be set for a release only after the first live-call observations are recorded and the log of a live call has shown the speaking events to say `on` and `off`. Both are done: the observations are in [the record](evidence/first-live-call.md), and the logs of four calls have shown those values ([section 20 of the technical requirements](TRD.md#20-unverified-items-and-first-live-call-observations)). How long after the platform's report a caller hears the end of a message was not measured. The keypad test flow (`VOICE_FLOW=probe`) is not a release: it sends no request whatever happens, so it may run with `event` in any case. When the text reported as played does not match what was sent, white space aside, the readback is not taken as finished. | `playbackTracker` is `fail-closed` (with `event`, it is `event`) |
+| `PLAYBACK_TRACKER` | `event` for a release that may send requests. Leave it unset for one that may not: that gives `fail-closed`. The [conditions for `event`](TEST_PLAN.md#9-first-live-call-checks) are met, and the observations are in [the record](evidence/first-live-call.md). How long after the platform's report a caller hears the end of a message was not measured. | `playbackTracker` is the value you chose |
 | `TRUSTED_PROXY_COUNT` | Leave it unset until [step 5](#5-measure-the-proxy-count). | not in the line |
 
 Do not add environment variables that change the headers the language model client sends.
@@ -67,7 +72,7 @@ Check: the server refuses to start when a required key is missing or malformed, 
    curl -s <origin>/healthz
    ```
 
-3. In the host's log, find the message `server started`. It has the fields `mode`, `port`, `voiceFlow`, `playbackTracker`, `aiProvider` and `webBuild`. Expect `mode` `production`, `voiceFlow` `full`, `playbackTracker` `fail-closed`, `aiProvider` the live value and `webBuild` `served`.
+3. In the host's log, find the message `server started`. It has the fields `mode`, `port`, `voiceFlow`, `playbackTracker`, `aiProvider` and `webBuild`. Expect `mode` `production`, `voiceFlow` `full`, `playbackTracker` the value you chose in step 3, `aiProvider` the live value and `webBuild` `served`.
 4. Check that an unsigned webhook is refused. It must get 403 with an empty body, and the log must show `voice webhook refused`:
 
    ```
@@ -140,11 +145,11 @@ Use a phone outside your development setup. Note the time of each call, so that 
 2. **Simulation labels.** The welcome says that this store is a simulation. After 1, the call says that the cashier is simulated, and then reads five items as they are scanned, and the total of ₹1,140.
 3. **The language model.** Press 1, listen until you have heard the total, and ask "How many coffees?". The log shows `intent proposal` with `outcome` `ok`. A failure class there points at the key, model or budget.
 4. **Fresh, separate calls.** Call twice. Each starts with an empty bill of its own, which reaches ₹1,140 when you change nothing. To check that two lanes stay apart, get two lanes in two browser profiles, pair a call with each, and scan an item on one only: only that call reads it.
-5. **What cannot work yet.** With `PLAYBACK_TRACKER` unset, a "yes" or a 1 after a readback sends nothing, and the call says so. That is expected. Do not report a request as sent or a bill as changed by phone.
+5. **A request.** In a solo demo, ask for one coffee instead of two. When the call has finished reading it back, say "yes". With `event` the call says "Sending your request.", the log shows `requestSent`, and the simulated cashier's decision follows by itself. With `PLAYBACK_TRACKER` unset nothing is sent, and the call says so. That is expected. Never report a request as sent when the log has no `requestSent` line for it.
 
 ## 8. Read and keep the logs
 
-The server writes each line as one JSON object. The level is a number (30 info, 40 warning, 50 error), while some hosts match level names, so their level filter may not find these lines. **Search for the message text instead.** The messages are listed in [checking that it works](twilio-setup.md#checking-that-it-works). Look for `request failed`, `relay socket refused`, `relay connect failed`, `the full conversation is not available` and lines with `level` 40 or 50.
+The server writes each line as one JSON object. The level is a number (30 info, 40 warning, 50 error), while some hosts match level names, so their level filter may not find these lines. In the logs exported from Railway on 31 December 2026 the level was a word, such as `info`. **Search for the message text instead.** The messages are listed in [checking that it works](twilio-setup.md#checking-that-it-works). Look for `request failed`, `relay socket refused`, `relay connect failed`, `the full conversation is not available` and lines with `level` 40 or 50, or in such an export a level other than `info`.
 
 A host keeps logs for a limited time. For Railway, its documentation says 7 days on the Hobby plan and 30 on Pro. Save the log of any call you need within that time, outside the repository. These tools read a saved file:
 
@@ -153,7 +158,7 @@ node scripts/scan-logs.mjs <log file>
 node scripts/latency-summary.mjs <log file>
 ```
 
-The first reports text that looks like a secret, a phone number or a pairing code. The second prints response times. Neither has been tried on a log exported from a host.
+The first reports text that looks like a secret, a phone number or a pairing code. The second prints response times. Both read the logs exported from Railway on 31 December 2026.
 
 ## What a restart or deploy does
 

@@ -6,9 +6,11 @@ A call is one of two kinds. In a solo demo the bill begins empty and a simulated
 
 ## What works on a phone call today
 
-The seven live phone calls made so far ran a short keypad test (`VOICE_FLOW=probe`), not the call that this page describes. Everything on this page has been run only with simulated calls.
+You need no key to hear your bill. The call reads each item as it is scanned, each change and the total. You can also ask about the bill and send a request by voice. The keys are for when speech fails, or when you prefer them.
 
-With the default settings a phone call cannot send or withdraw a request, by voice or by key. The server then never takes its own speech as finished, so it never takes a yes or a 1 as an answer to a message it read. With the setting `PLAYBACK_TRACKER=event` a phone call can do both, but no phone call has yet: that setting has run on calls only with the keypad test, which sends nothing. At the end of that test a 1 was accepted. What follows a sent request, such as the simulated cashier's review, has therefore happened only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
+Sending or withdrawing a request depends on a setting of the server. With the default, `PLAYBACK_TRACKER=fail-closed`, a phone call can do neither: the server never takes a message it read as finished, so no yes and no 1 sends or withdraws a request. With `PLAYBACK_TRACKER=event` it can do both. The sections below say where this matters.
+
+Two phone calls on 31 December 2026 ran the conversation with build `6221566` and `event`. A spoken yes sent a request six times. No key was needed, and the saved logs show none. So the keys on this page are tested only in automated tests and in calls typed at a terminal. The only phone calls whose logs show keys ran a separate keypad test (`VOICE_FLOW=probe`), which sends nothing. On a phone no 1 has sent a request, and none was withdrawn. Nothing built after `6221566` has been heard on a phone, the bill read aloud included.
 
 ## Keys with no use
 
@@ -184,7 +186,7 @@ One request is not read again like this: the one that the call offers by itself 
 
 <!-- keypad: withdrawalConfirmation -->
 
-6 makes this offer while a request is open and not approved. As no phone call has sent a request yet, this part has been reached only in automated tests and in typed calls. For example: "Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it."
+6 makes this offer while a request is open and not approved. For example: "Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it."
 
 Say yes or no, or use a key. The same rules hold as after a readback, also for when the call names the keys. When a key does not count, when the offer has been interrupted three times, or when the call cannot confirm that the message finished, it says that your request was not withdrawn, not that nothing was sent. For example: "That key came too early, so it did not count. Your request was not withdrawn." Once the message has finished:
 
